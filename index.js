@@ -2244,10 +2244,47 @@ async function feedbackAdminRoute(req,res) {
   }
   feedbackJson(res,404,{error:'Unknown feedback endpoint'});return true;
 }
+// Private staff dashboard feed. Separate narrow read-only token; no RCON commands
+// or punishment decisions are exposed through this endpoint.
+const moderationReadToken=String(process.env.MODERATION_REVIEW_API_TOKEN||'');
+function moderationReviewAuthorized(req) {
+  const auth=String(req.headers.authorization||'');
+  if(!auth.startsWith('Bearer ') || moderationReadToken.length<40)return false;
+  const crypto=require('crypto');
+  const actual=Buffer.from(auth.slice(7)),expected=Buffer.from(moderationReadToken);
+  return actual.length===expected.length && crypto.timingSafeEqual(actual,expected);
+}
+function handleModerationFeed(req,res) {
+  const path=new URL(req.url||'/','http://localhost').pathname;
+  if(path!=='/v1/staff/moderation-cases')return false;
+  if(!moderationReviewAuthorized(req)) {feedbackJson(res,401,{error:'Unauthorized'});return true;}
+  if(req.method!=='GET') {feedbackJson(res,405,{error:'Read only'});return true;}
+  const crypto=require('crypto');
+  const cases=[];
+  for(const [steamId,history] of Object.entries(prisonHistory)) {
+    if(!/^\d{17}$/.test(steamId) || !Array.isArray(history))continue;
+    for(const h of history.slice(-100)) {
+      if(!h || typeof h!=='object' || !Number.isFinite(Date.parse(h.time)))continue;
+      const time=new Date(h.time).toISOString();
+      const reason=safeStaffText(h.reason||'Reason not recorded',250);
+      const source=h.source==='admin-ui'?'Manual UI':'Moderation bot / imported';
+      const key=[steamId,time,reason,source].join('|');
+      const id=crypto.createHash('sha256').update(key).digest('hex').slice(0,40);
+      cases.push({id,steamId,username:safeStaffText(h.username||'',80),reason,time,source,
+        // Old records generally do not store the triggering chat transcript.
+        evidenceAvailable:false});
+    }
+  }
+  cases.sort((a,b)=>b.time.localeCompare(a.time));
+  feedbackJson(res,200,{cases:cases.slice(0,200),totalAvailable:cases.length,
+    warning:'Historical reasons are recorded claims. Original chat evidence is not retained for every event; do not infer guilt from a label.'});
+  return true;
+}
 function startHealthServer() {
   const port = Number(process.env.PORT || 3000);
   const server = http.createServer(async function(req, res) {
     try {
+      if (handleModerationFeed(req,res)) return;
       if (await feedbackAdminRoute(req,res)) return;
     } catch (e) {
       console.warn('[FEEDBACK ADMIN] Request failed:',e.message);
