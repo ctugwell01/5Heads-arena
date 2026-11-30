@@ -2175,9 +2175,68 @@ function validateConfig() {
   return true;
 }
 
+// A protected task list backed by the existing feedback register.
+// Uses the same AI_ADMIN_TOKEN as the existing /v1/admin API, never a public URL token.
+function feedbackDashboardAuth(req) {
+  const secret=String(process.env.AI_ADMIN_TOKEN||'');
+  const header=String(req.headers.authorization||'');
+  if (secret.length<24 || !header.startsWith('Bearer ')) return false;
+  const provided=Buffer.from(header.slice(7)),expected=Buffer.from(secret);
+  return provided.length===expected.length && require('crypto').timingSafeEqual(provided,expected);
+}
+function feedbackJson(res,status,object) {
+  res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});
+  res.end(JSON.stringify(object));
+}
+async function feedbackAdminRoute(req,res) {
+  const path=new URL(req.url||'/','http://localhost').pathname;
+  if(path==='/feedback' && req.method==='GET') {
+    try {
+      const file=fs.readFileSync(__dirname+'/feedback-dashboard.html','utf8');
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"});
+      res.end(file);
+    } catch (_) {feedbackJson(res,503,{error:'Dashboard file unavailable'});}
+    return true;
+  }
+  if(!path.startsWith('/feedback/api/'))return false;
+  if(!feedbackDashboardAuth(req)) {feedbackJson(res,401,{error:'Admin authorization required'});return true;}
+  if(!triageState) {feedbackJson(res,503,{error:'Feedback register unavailable'});return true;}
+  if(path==='/feedback/api/issues' && req.method==='GET') {
+    const issues=triageState.issues.filter(i=>!['general','positive'].includes(i.category)).map(issue=>{
+      const latest=Array.isArray(issue.reports) ? issue.reports.slice(-1)[0] : null;
+      const reporters=new Set((issue.reports||[]).filter(r=>Date.now()-r.at<7*TRIAGE_DAY).map(r=>r.player)).size;
+      return {id:issue.id,title:safeStaffText(issue.title,110),status:issue.status||'open',severity:issue.severity,category:issue.category,mode:issue.mode==='Unspecified'?null:issue.mode,map:issue.map,lastSeen:issue.lastSeen,reporters,example:latest?safeStaffText(latest.translation,250):'',nextStep:safeStaffText(issue.nextStep,200)};
+    });
+    feedbackJson(res,200,{issues});return true;
+  }
+  const m=/^\/feedback\/api\/issues\/([a-f0-9-]{36})\/status$/.exec(path);
+  if(m && req.method==='POST') {
+    if(req.headers['content-type']?.split(';')[0]!=='application/json'){feedbackJson(res,415,{error:'JSON required'});return true;}
+    let raw='';
+    try {for await(const chunk of req){raw+=chunk.toString();if(raw.length>1024)throw Error('Request too large');}}
+    catch(_) {feedbackJson(res,413,{error:'Request too large'});return true;}
+    let body;try{body=JSON.parse(raw);}catch(_){feedbackJson(res,400,{error:'Invalid JSON'});return true;}
+    if(!['open','investigating','fixed','dismissed'].includes(body?.status)){feedbackJson(res,400,{error:'Invalid issue status'});return true;}
+    const issue=triageState.issues.find(i=>i.id===m[1] && !['general','positive'].includes(i.category));
+    if(!issue){feedbackJson(res,404,{error:'Issue not found'});return true;}
+    const old={status:issue.status,statusAt:issue.statusAt,regressionPending:issue.regressionPending};
+    issue.status=body.status;issue.statusAt=Date.now();issue.regressionPending=false;
+    try{saveTriage();}catch(_){Object.assign(issue,old);feedbackJson(res,500,{error:'Could not save status'});return true;}
+    console.log('[FEEDBACK ADMIN] Issue '+feedbackIssueId(issue)+' '+(old.status||'open')+' → '+issue.status+' via authenticated dashboard');
+    feedbackJson(res,200,{ok:true,id:issue.id,status:issue.status});return true;
+  }
+  feedbackJson(res,404,{error:'Unknown feedback endpoint'});return true;
+}
 function startHealthServer() {
   const port = Number(process.env.PORT || 3000);
   const server = http.createServer(async function(req, res) {
+    try {
+      if (await feedbackAdminRoute(req,res)) return;
+    } catch (e) {
+      console.warn('[FEEDBACK ADMIN] Request failed:',e.message);
+      if (!res.headersSent) feedbackJson(res,500,{error:'Feedback API unavailable'});
+      return;
+    }
     try {
       const handledByAiManager = await aiManagerApi.handle(req, res);
       if (handledByAiManager) return;
