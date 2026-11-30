@@ -52,7 +52,21 @@ async function loadHistoryFromGitHub() {
     if (res.ok) {
       const data = await res.json();
       const decoded = JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
-      Object.assign(prisonHistory, decoded);
+      // Keep newer local evidence/records when syncing older GitHub history.
+      if(decoded && typeof decoded==='object' && !Array.isArray(decoded)){
+        for(const [id,remote] of Object.entries(decoded)){
+          if(!/^\d{17}$/.test(id)||!Array.isArray(remote))continue;
+          if(!Array.isArray(prisonHistory[id])){prisonHistory[id]=remote;continue;}
+          const local=prisonHistory[id];
+          const keys=new Set(local.map(x=>[x.time,x.reason,x.username].join('|')));
+          for(const item of remote){
+            if(!item||typeof item!=='object')continue;
+            const key=[item.time,item.reason,item.username].join('|');
+            if(!keys.has(key)){local.push(item);keys.add(key);}
+          }
+          local.sort((a,b)=>Date.parse(a.time||0)-Date.parse(b.time||0));
+        }
+      }
       console.log('[GITHUB] Loaded prison history for ' + Object.keys(decoded).length + ' players');
     } else {
       const err = await res.text();
