@@ -2328,8 +2328,14 @@ function handleModerationFeed(req,res) {
   if(!moderationReviewAuthorized(req)) {feedbackJson(res,401,{error:'Unauthorized'});return true;}
   if(req.method!=='GET') {feedbackJson(res,405,{error:'Read only'});return true;}
   const crypto=require('crypto');
+  const options=new URL(req.url||'/','http://localhost').searchParams;
+  const steamFilter=options.get('steamId')||'';
+  const caseFilter=options.get('caseId')||'';
+  if(steamFilter && !/^\d{17}$/.test(steamFilter)){feedbackJson(res,400,{error:'Invalid Steam ID'});return true;}
+  if(caseFilter && !/^[a-f0-9]{40}$/.test(caseFilter)){feedbackJson(res,400,{error:'Invalid case ID'});return true;}
   const cases=[];
   for(const [steamId,history] of Object.entries(prisonHistory)) {
+    if(steamFilter && steamId!==steamFilter)continue;
     if(!/^\d{17}$/.test(steamId) || !Array.isArray(history))continue;
     for(const h of history.slice(-100)) {
       if(!h || typeof h!=='object' || !Number.isFinite(Date.parse(h.time)))continue;
@@ -2344,6 +2350,7 @@ function handleModerationFeed(req,res) {
         player:safeStaffText(m.player,60),steamId:/^\d{17}$/.test(String(m.steamId))?String(m.steamId):'',
         text:safeStaffText(m.text,300),channel:safeStaffText(m.channel,30),phase:m.phase==='after'?'after':'before_or_trigger'
       })) : [];
+      if(caseFilter && id!==caseFilter)continue;
       cases.push({id,steamId,username:safeStaffText(h.username||'',80),reason,time,source,
         evidenceAvailable:messages.length>0,evidence:messages});
     }
