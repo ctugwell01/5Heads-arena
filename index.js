@@ -110,6 +110,49 @@ const prisoned        = new Set();
 const releaseCooldowns = new Set();
 const warnedPlayers   = new Set();
 const messageHistory  = {};
+// Short in-memory conversation context (2 minutes). Only evidence attached to an
+// actual prison event is persisted, and that evidence expires after 30 days.
+const moderationRecentChat=[];
+const moderationFollowups=[];
+function recordModerationChat(steamId, username, message, channel='global') {
+  if(!/^\d{17}$/.test(String(steamId)) || !message || /^[!\/]/.test(String(message).trim()))return;
+  const now=Date.now(),content=safeStaffText(message,300);
+  if(!content)return;
+  const fingerprint=steamId+':'+content;
+  if(moderationRecentChat.some(e=>e.fingerprint===fingerprint && now-e.at<1200))return;
+  const item={at:now,steamId:String(steamId),username:safeStaffText(username,60),text:content,channel,fingerprint};
+  moderationRecentChat.push(item);
+  while(moderationRecentChat.length>100 || (moderationRecentChat[0] && now-moderationRecentChat[0].at>120000))moderationRecentChat.shift();
+  for(let i=moderationFollowups.length-1;i>=0;i--){
+    const pending=moderationFollowups[i];
+    if(now>pending.until){moderationFollowups.splice(i,1);continue;}
+    if(pending.record.evidence?.messages?.length<18 && item.at>pending.start) {
+      pending.record.evidence.messages.push({at:new Date(item.at).toISOString(),player:item.username,steamId:item.steamId,text:item.text,channel:item.channel,phase:'after'});
+      try{savePrisonHistory()}catch(e){console.warn('[MOD EVIDENCE] Followup persistence failed');}
+    }
+  }
+}
+function snapshotModerationEvidence(id,source) {
+  const now=Date.now();
+  const messages=moderationRecentChat.filter(e=>now-e.at<=90000).slice(-12).map(e=>({
+    at:new Date(e.at).toISOString(),player:e.username,steamId:e.steamId,text:e.text,channel:e.channel,phase:'before_or_trigger'
+  }));
+  return {source,expiresAt:new Date(now+30*86400000).toISOString(),messages};
+}
+function trackModerationFollowups(record){
+  if(!record?.evidence)return;
+  moderationFollowups.push({record,start:Date.now(),until:Date.now()+30000});
+  if(moderationFollowups.length>30)moderationFollowups.shift();
+}
+setInterval(()=>{
+  const now=Date.now();let dirty=false;
+  for(const histories of Object.values(prisonHistory)){
+    if(!Array.isArray(histories))continue;
+    for(const h of histories)if(h?.evidence && Date.parse(h.evidence.expiresAt||0)<=now){delete h.evidence;dirty=true;}
+  }
+  if(dirty)try{savePrisonHistory()}catch(e){console.warn('[MOD EVIDENCE] Retention cleanup failed');}
+},3600000);
+
 const recentPrisonEvents = new Map();
 
 // Suppress duplicate logs when the UI bridge also sees a bot-originated prison.
@@ -1652,9 +1695,10 @@ async function manualPrisonPlayer(event) {
   }
   const imprisonedAt = new Date().toISOString();
   if (!prisonHistory[event.userId]) prisonHistory[event.userId] = [];
-  prisonHistory[event.userId].push({
-    reason: event.reason, time: imprisonedAt, username: event.username, source: 'admin-ui'
-  });
+  const manualRecord={reason:event.reason,time:imprisonedAt,username:event.username,source:'admin-ui',
+    evidence:snapshotModerationEvidence(event.userId,'manual-ui')};
+  prisonHistory[event.userId].push(manualRecord);
+  trackModerationFollowups(manualRecord);
   savePrisonHistory();
   console.log('[PRISON EVENT] UI event received for ' + event.userId);
   await sendDiscordAlert(event.username, event.userId, event.reason, null, imprisonedAt, event.durationSeconds);
@@ -1690,10 +1734,13 @@ async function prisonPlayer(userId, username, reason) {
   if (prisoned.has(userId)) return;
   prisoned.add(userId);
   recentlyLoggedPrison(userId);
+  const evidence=snapshotModerationEvidence(userId,'automated');
   delete messageHistory[userId];
   if (!prisonHistory[userId]) prisonHistory[userId] = [];
   const imprisonedAt = new Date().toISOString();
-  prisonHistory[userId].push({ reason: reason, time: imprisonedAt, username: username });
+  const prisonRecord={reason:reason,time:imprisonedAt,username:username,source:'automated',evidence};
+  prisonHistory[userId].push(prisonRecord);
+  trackModerationFollowups(prisonRecord);
   savePrisonHistory();
 
   if (reason === 'Spamming') {
@@ -1906,6 +1953,7 @@ function connect() {
         if (!rawText || userId === '0' || username === 'SERVER') return;
         const text = rawText.toLowerCase();
         console.log('[VIPCHAT] ' + username + ': ' + text);
+        recordModerationChat(userId,username,rawText,'VIPChat');
         if (await handleTriageCommand(userId, text)) return;
         if (text.trim() === '!testprisonlogs') {
           const ADMIN_IDS = ['76561199205214362', '76561198337669548'];
@@ -1973,6 +2021,7 @@ function connect() {
 
       const text = extractPlayerMessage(rawText).toLowerCase();
       console.log('[CHAT] ' + username + ': ' + text);
+      recordModerationChat(userId,username,rawText,'global');
       if (await handleTriageCommand(userId, text)) return;
 
       // Only the existing prison administrators can manage moderation rules.
@@ -2270,9 +2319,14 @@ function handleModerationFeed(req,res) {
       const source=h.source==='admin-ui'?'Manual UI':'Moderation bot / imported';
       const key=[steamId,time,reason,source].join('|');
       const id=crypto.createHash('sha256').update(key).digest('hex').slice(0,40);
+      const evidence=h.evidence && Date.parse(h.evidence.expiresAt||0)>Date.now() ? h.evidence : null;
+      const messages=Array.isArray(evidence?.messages) ? evidence.messages.slice(-18).map(m=>({
+        at:typeof m.at==='string'?m.at:null,
+        player:safeStaffText(m.player,60),steamId:/^\d{17}$/.test(String(m.steamId))?String(m.steamId):'',
+        text:safeStaffText(m.text,300),channel:safeStaffText(m.channel,30),phase:m.phase==='after'?'after':'before_or_trigger'
+      })) : [];
       cases.push({id,steamId,username:safeStaffText(h.username||'',80),reason,time,source,
-        // Old records generally do not store the triggering chat transcript.
-        evidenceAvailable:false});
+        evidenceAvailable:messages.length>0,evidence:messages});
     }
   }
   cases.sort((a,b)=>b.time.localeCompare(a.time));
