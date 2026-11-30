@@ -757,6 +757,23 @@ function isPersonalSkillBanter(text) {
   return /^(?:(?:lol|lmao|haha|bro)\s+)*(?:(?:i(?:\s+have|'ve|ve)?\s+(?:got\s+)?(?:almost\s+)?\d+(?:\.\d+)?\s*k?\s*(?:hours?|hrs?)\s+(?:on\s+(?:rust|the game)\s+)?(?:and|but)\s+)?(?:i\s*)?(?:can't|cant|cannot|can not|don't|dont)\s+(?:even\s+)?(?:build|aim|shoot|pvp)\s+(?:for\s+)?(?:shit|sh*t|crap|anything|my life)|(?:i(?:'m|m| am)\s+(?:so\s+)?(?:bad|terrible|trash|shit)\s+at\s+(?:building|aiming|shooting|pvp)))[!?. ]*$/i.test(t)
     || /\b\d+(?:\.\d+)?k?\s*(?:hours?|hrs?)\b.*\b(?:can't|cant|cannot|dont|don't)\s+(?:build|aim|shoot)\s+(?:for\s+)?(?:shit|anything)\b/i.test(t);
 }
+// Retire the specific proven false-positive report from the 30 Nov screenshot.
+// Do not erase the audit record or unrelated building reports.
+if (triageState && !triageState.skillBanterCleanup20261130) {
+  try {
+    for (const issue of triageState.issues) {
+      if (!/^cannot build in arena$/i.test(String(issue.title||'').trim())) continue;
+      const before=issue.reports.length;
+      issue.reports=issue.reports.filter(report=>!isPersonalSkillBanter(report.translation));
+      if (before!==issue.reports.length && issue.reports.length===0) {
+        issue.status='dismissed';issue.statusAt=Date.now();issue.regressionPending=false;
+        console.log('[TRIAGE] Dismissed known personal-skill false positive '+feedbackIssueId(issue));
+      }
+    }
+    triageState.skillBanterCleanup20261130=true;
+    saveTriage();
+  } catch (e) { console.warn('[TRIAGE] One-time false-positive cleanup failed:',e.message); }
+}
 function communityIntentGate(text, staff = false, addressed = false) {
   const t=String(text||'').normalize('NFKC').toLowerCase().replace(/[’']/g,'').trim();
   if (!/\p{L}/u.test(t) || /^[!/]/.test(t)) return false;
