@@ -1073,9 +1073,9 @@ async function sendTriageDigest(manual = false, weekly = false) {
       title:weekly?'📋 Weekly player feedback':'📋 Daily player feedback',
       description:playerLabel(reporters)+' shared feedback in the last '+period+'. '+
         (ranked.length ? ranked.length+' types of issues or requests were recorded.' : 'No outstanding issues were reported.')+
-        '\nReports are unverified; review before making changes.',
+        '\nReports are unverified; review before making changes.\nManage and mark done: https://5heads-arena-production.up.railway.app/feedback',
       fields:fields.slice(0,6).map(f=>({...f,value:String(f.value).slice(0,900)})),
-      footer:{text:'Details & issue IDs: !feedbackissues · Feedback reset 23 Nov 2026'},
+      footer:{text:'Use the private feedback checklist to mark reports Done or Dismissed'},
       color:3447003,timestamp:new Date(now).toISOString()
     });
     if (delivered && !manual) { triageState[lastKey]=day; saveTriage(); }
