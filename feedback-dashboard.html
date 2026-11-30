@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#111827">
+<title>5Heads · Feedback tasks</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0b101a;color:#f3f5fa}
+*{box-sizing:border-box}body{margin:0;max-width:840px;padding:24px 16px 60px;margin-inline:auto}
+h1{font-size:25px;margin:0 0 6px}p{color:#aeb9ca;line-height:1.4}small{color:#8f9bad}
+header{margin-bottom:20px}.panel,.issue{background:#161e2c;border:1px solid #29364a;border-radius:15px;padding:16px;margin:12px 0}
+input,button,select{font:inherit;border-radius:9px;padding:12px;border:1px solid #39475e}
+input{background:#0c1422;color:white;width:100%;min-width:120px}
+button,select{background:#233047;color:white;cursor:pointer}
+button:hover{background:#314464}button:disabled{opacity:.55;cursor:wait}
+.primary{background:#386bd2;border-color:#386bd2}.done{background:#176e4c;border-color:#176e4c}
+.dismiss{background:#463044}.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.buttons{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.buttons button{padding:9px 12px;font-size:14px}
+.issue h2{font-size:17px;margin:0 0 9px}.meta{color:#aeb9ca;font-size:14px;line-height:1.6}
+.quote{border-left:3px solid #637cab;padding-left:10px;margin:10px 0;color:#d6dce7;overflow-wrap:anywhere}
+.description{font-size:14px;color:#c9d4e5;margin:8px 0}
+.tag{display:inline-block;border-radius:5px;padding:3px 7px;background:#29384b;color:#dce9ff;font-size:12px}
+#notice{min-height:23px;color:#f3d58a}#issues{margin-top:14px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>5Heads Arena · Feedback tasks</h1><p>Mark issues as done, investigate them or dismiss false reports. Changes save to your existing Railway feedback register.</p></header>
+<section id="login" class="panel">
+<strong>Admin access</strong>
+<p>Enter the existing Railway <code>AI_ADMIN_TOKEN</code>. The token is used only for authenticated requests and is not saved in browser storage.</p>
+<div class="row"><input id="token" type="password" autocomplete="off" placeholder="Admin token" aria-label="Admin token"><button id="connect" class="primary">Open tasks</button></div>
+</section>
+<section id="workspace" hidden>
+<div class="row"><span id="summary" class="tag">Loading…</span><select id="filter" aria-label="Filter issues"><option value="active">Needs action</option><option value="all">All issues</option><option value="fixed">Done</option><option value="dismissed">Dismissed</option></select><button id="refresh">Refresh</button><button id="logout">Lock</button></div>
+<p id="notice" role="status"></p>
+<div id="issues"></div>
+</section>
+<script>
+(() => {
+'use strict';
+let token = '';
+let issues = [];
+const byId = id => document.getElementById(id);
+const node = (tag, value, cls) => {const e=document.createElement(tag);if(value!==undefined)e.textContent=String(value);if(cls)e.className=cls;return e;};
+function say(text){byId('notice').textContent=text;}
+async function api(url,method='GET',body) {
+  const response=await fetch(url,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit'});
+  let data={};try{data=await response.json();}catch{}
+  if(!response.ok)throw new Error(response.status===401?'Invalid admin token':data.error||'Request failed ('+response.status+')');
+  return data;
+}
+const priority={critical:4,high:3,medium:2,low:1,general:0};
+function render(){
+  const active=issues.filter(i=>!['fixed','dismissed'].includes(i.status));
+  byId('summary').textContent=active.length+' need review · '+issues.filter(i=>i.status==='fixed').length+' done';
+  const filter=byId('filter').value;
+  const selected=issues.filter(i=>filter==='all'||(filter==='active'?!['fixed','dismissed'].includes(i.status):i.status===filter))
+    .sort((a,b)=>(priority[b.severity]||0)-(priority[a.severity]||0) || b.lastSeen-a.lastSeen);
+  const target=byId('issues');target.replaceChildren();
+  if(!selected.length){target.append(node('p','No feedback issues in this view.'));return;}
+  for(const issue of selected){
+    const card=node('article',undefined,'issue');
+    const heading=node('h2',issue.title);
+    const status=node('span',issue.status==='fixed'?'✓ Done':issue.status==='investigating'?'Investigating':issue.status==='dismissed'?'Dismissed':'To review','tag');
+    heading.prepend(status,document.createTextNode('  '));card.append(heading);
+    card.append(node('div',(issue.severity||'low').toUpperCase()+' · '+(issue.mode||'Mode unverified')+' · '+(issue.reporters||0)+' player(s) · '+issue.id.slice(0,8),'meta'));
+    if(issue.example)card.append(node('div','Player said: '+issue.example,'quote'));
+    if(issue.nextStep)card.append(node('div','Suggested check: '+issue.nextStep,'description'));
+    const controls=node('div',undefined,'buttons');
+    for(const [state,label,cls] of [['investigating','Investigating',''],['fixed','✓ Mark done','done'],['dismissed','Dismiss false report','dismiss'],['open','Reopen','']]){
+      if(issue.status===state)continue;
+      const btn=node('button',label,cls);
+      btn.addEventListener('click',async()=>{
+        btn.disabled=true;say('Saving…');
+        try{await api('/feedback/api/issues/'+encodeURIComponent(issue.id)+'/status','POST',{status:state});issue.status=state;say('Saved: '+issue.title+' → '+(state==='fixed'?'Done':state));render();}
+        catch(e){say(e.message);btn.disabled=false;}
+      });
+      controls.append(btn);
+    }
+    card.append(controls);target.append(card);
+  }
+}
+async function load(){
+  const data=await api('/feedback/api/issues');issues=data.issues||[];say('');render();
+}
+byId('connect').addEventListener('click',async()=>{
+  token=byId('token').value.trim();
+  if(!token)return;
+  byId('connect').disabled=true;
+  try{await load();byId('token').value='';byId('login').hidden=true;byId('workspace').hidden=false;}
+  catch(e){token='';byId('notice').textContent=e.message;alert(e.message);}
+  finally{byId('connect').disabled=false;}
+});
+byId('token').addEventListener('keydown',e=>{if(e.key==='Enter')byId('connect').click();});
+byId('filter').addEventListener('change',render);
+byId('refresh').addEventListener('click',async()=>{try{await load();}catch(e){say(e.message);}});
+byId('logout').addEventListener('click',()=>{token='';issues=[];byId('login').hidden=false;byId('workspace').hidden=true;byId('issues').replaceChildren();});
+})();
+</script>
+</body>
+</html>
