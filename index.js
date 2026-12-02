@@ -291,7 +291,8 @@ function getSpamMinutes(userId) {
 
 function getSlurMinutes(userId) {
   const offence = spamOffences[userId + '_slur'] || 0;
-  return offence < SLUR_TIMERS.length ? SLUR_TIMERS[offence] : null;
+  // Repeat hate-speech offences stay capped at 24 hours; never auto-prison indefinitely.
+  return SLUR_TIMERS[Math.min(offence, SLUR_TIMERS.length - 1)];
 }
 
 function trackMessage(userId, text) {
@@ -1896,19 +1897,14 @@ async function prisonPlayer(userId, username, reason) {
     const minutes = getSlurMinutes(userId);
     spamOffences[userId + '_slur'] = (spamOffences[userId + '_slur'] || 0) + 1;
     saveOffences();
-    if (minutes !== null) {
-      await sendDiscordAlert(username, userId, 'HateSpeech', spamOffences[userId + '_slur'], imprisonedAt, minutes * 60);
-      sendRcon('prison ' + userId + ' HateSpeech --duration-minutes=' + minutes);
-      setTimeout(function() {
-        sendRcon('unjail ' + userId);
-        prisoned.delete(userId);
-        releaseCooldowns.add(userId);
-        setTimeout(function() { releaseCooldowns.delete(userId); }, 60000);
-      }, minutes * 60 * 1000);
-    } else {
-      await sendDiscordAlert(username, userId, 'HateSpeech', null, imprisonedAt, 0);
-      sendRcon('prison ' + userId + ' HateSpeech');
-    }
+    await sendDiscordAlert(username, userId, 'HateSpeech', spamOffences[userId + '_slur'], imprisonedAt, minutes * 60);
+    sendRcon('prison ' + userId + ' HateSpeech --duration-minutes=' + minutes);
+    setTimeout(function() {
+      sendRcon('unjail ' + userId);
+      prisoned.delete(userId);
+      releaseCooldowns.add(userId);
+      setTimeout(function() { releaseCooldowns.delete(userId); }, 60000);
+    }, minutes * 60 * 1000);
   } else {
     await sendDiscordAlert(username, userId, reason, null, imprisonedAt, 0);
     sendRcon('prison ' + userId + ' ' + reason);
