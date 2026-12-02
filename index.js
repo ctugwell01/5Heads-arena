@@ -2136,8 +2136,8 @@ function connect() {
         const slurResult = await callAI(slurPrompt, 5);
         console.log('[SLUR] ' + username + ': ' + slurResult);
         if (slurResult === 'yes') {
-          if (warnedPlayers.has(userId)) { await prisonPlayer(userId,username,'HateSpeech'); warnedPlayers.delete(userId); }
-          else { warnedPlayers.add(userId); sendRcon('say [5Heads Arena Bot]: WARNING ' + username + ' - inappropriate language. Next offence = prison.'); }
+          await prisonPlayer(userId,username,'HateSpeech');
+          warnedPlayers.delete(userId);
           return;
         }
         // Generic VIPChat events lack a verified public channel; do not use them for community AI.
@@ -2251,8 +2251,8 @@ if (text.startsWith('!block ')) {
         const vSlur = await callAI('You are a multilingual content moderator. Does this voice chat transcript contain racial slurs, hate speech or discriminatory language in any language?' + getVoiceExamplePrompt() + ' Reply yes or no only. Message: "' + voiceText + '"', 5);
         // Do not automatically train voice examples from uncertain AI responses.
         if (vSlur === 'yes') {
-          if (warnedPlayers.has(voiceUserId)) { await prisonPlayer(voiceUserId,voiceUsername,'HateSpeech'); warnedPlayers.delete(voiceUserId); }
-          else { warnedPlayers.add(voiceUserId); sendRcon('say [5Heads Arena Bot]: WARNING ' + voiceUsername + ' - inappropriate language in voice chat. Next offence = prison.'); }
+          await prisonPlayer(voiceUserId,voiceUsername,'HateSpeech');
+          warnedPlayers.delete(voiceUserId);
         }
         return;
       }
@@ -2296,8 +2296,8 @@ if (text.startsWith('!block ')) {
       const slurResult = await callAI(slurPrompt, 5);
       console.log('[SLUR] ' + username + ': ' + slurResult);
       if (slurResult === 'yes') {
-        if (warnedPlayers.has(userId)) { await prisonPlayer(userId,username,'HateSpeech'); warnedPlayers.delete(userId); }
-        else { warnedPlayers.add(userId); sendRcon('say [5Heads Arena Bot]: WARNING ' + username + ' - inappropriate language. Next offence = prison.'); }
+        await prisonPlayer(userId,username,'HateSpeech');
+        warnedPlayers.delete(userId);
         return;
       }
       if (threatResult !== 'yes' && slurResult !== 'yes' && (inner.Channel === 0 || inner.Channel === '0')) void maybeAssistArenaPlayer(userId, username, rawText.trim());
