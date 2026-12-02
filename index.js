@@ -252,7 +252,8 @@ const HARDCODED_WORDS = [...BLOCKED_WORDS];
 function saveBlockedWords() { const custom = BLOCKED_WORDS.filter(function(w) { return !HARDCODED_WORDS.includes(w); }); fs.writeFileSync(BLOCKED_FILE, JSON.stringify(custom, null, 2)); }
 
 const SPAM_TIMERS = [10, 20, 1440];
-const SLUR_TIMERS = [10, 20, 1440];
+// Timed hate-speech punishment ladder: 2m, 5m, 10m, 20m, 24h, then indefinite.
+const SLUR_TIMERS = [2, 5, 10, 20, 1440];
 let ws;
 let counter = 1;
 const pendingRcon = new Map();
