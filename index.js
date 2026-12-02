@@ -1001,14 +1001,14 @@ async function notifyActionableIssue(issue, entry, translation) {
   if (issue.lastAlertAt && now - issue.lastAlertAt < 30 * 60000 && triagePriorities[issue.severity] <= (triagePriorities[issue.lastAlertSeverity] ?? -1)) return;
   const delivered = await postCommunityLog('FEEDBACK ISSUE', webhook, channel, {
     title: (issue.regressionPending ? 'REGRESSION | ' : '') + issue.severity.toUpperCase() + ' — ' + issue.title,
-    description: 'AI-classified player feedback; not yet verified.',
+    description: entry.source==='voice' ? 'AI-classified voice transcript; speech-to-text may be inaccurate. Staff verification required.' : 'AI-classified typed player feedback; not yet verified.',
     fields: [
       {name:'Category', value:issue.category, inline:true},
       {name:'Affected mode / map', value:(issue.mode || 'Unspecified') + ' / ' + (issue.map || 'Unspecified'), inline:true},
       {name:'Player mode at report', value:entry.currentMode === 'Unspecified' || !entry.currentMode ? 'Unavailable (not verified)' : entry.currentMode + ' (CoreLobby)', inline:true},
       {name:'Issue / status', value:feedbackIssueId(issue) + ' / ' + (issue.status || 'open'), inline:true},
       {name:'Unique players (24h)',value:String(new Set(issue.reports.filter(r=>now-r.at<TRIAGE_DAY).map(r=>r.player)).size),inline:true},
-      {name:'Original chat',value:entry.text || '(unavailable)'},
+      {name:entry.source==='voice'?'Voice transcript (unverified)':'Original chat',value:entry.text || '(unavailable)'},
       {name:'English translation',value:translation || '(unavailable)'},
       {name:'Suggested check',value:issue.nextStep || 'Reproduce and verify the reported issue'},
       ...diagnosticFields(entry)
@@ -1041,6 +1041,10 @@ async function processTriageQueue() {
     try { data = JSON.parse(result); } catch (_) { console.warn('[TRIAGE] AI returned invalid JSON; feedback not recorded'); return; }
     if (!communityIntentGate(entry.text, entry.staff, entry.addressed)) return;
     if (isPersonalSkillBanter(entry.text) && !entry.addressed) { console.log('[TRIAGE] Personal-skill banter ignored'); return; }
+    if (entry.source==='voice' && !['bug','balance','performance','map','feature'].includes(data?.category)) {
+      console.log('[VOICE FEEDBACK] Non-actionable transcript discarded before any FAQ or staff alert');
+      return;
+    }
     if (data?.category === 'none') { console.log('[TRIAGE] Chat classified as unrelated'); return; }
     if (data?.category === 'faq' || data?.category === 'admin') {
       const faq = data.category === 'faq';
@@ -1206,7 +1210,7 @@ async function sendTriageDigest(manual = false, weekly = false) {
       const details=[
         playerLabel(combined)+' reported this · '+(issue.status==='investigating'?'Investigating':'Needs review'),
         locations.length ? 'Mode: '+locations.join(', ') : 'Mode: not confirmed',
-        example?.translation ? 'Player said: '+safeStaffText(example.translation,140) : '',
+        example?.translation ? (example.source==='voice transcript (unverified)'?'Voice transcript (unverified): ':'Player said: ')+safeStaffText(example.translation,140) : '',
         issue.nextStep ? 'Next step: '+safeStaffText(issue.nextStep,130) : ''
       ].filter(Boolean);
       fields.push({name:severityLabel(issue.severity)+' '+safeStaffText(issue.title,100),value:details.join('\n')});
