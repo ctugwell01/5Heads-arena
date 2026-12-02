@@ -434,6 +434,7 @@ function scheduleReconnect() {
 // Groq is exclusively for non-punitive community assistance.
 // Set GROQ_API_KEY on this service; no key is hardcoded or logged.
 let anthropicRetryAt = 0;
+let anthropicModerationStatus = ANTHROPIC_API_KEY ? 'not_verified' : 'not_configured';
 async function callGroqClassifier(prompt, maxTokens) {
   const key = process.env.GROQ_API_KEY;
   if (!key) return 'none';
@@ -501,14 +502,20 @@ async function callAnthropicClassifier(prompt, maxTokens) {
         /permission|access/i.test(description) ? 'access issue' :
         'other invalid request (check Anthropic console)';
       console.warn('[AI] Diagnostic: ' + cause);
-      if ([400, 401, 403, 429].includes(res.status)) anthropicRetryAt = Date.now() + 60 * 1000;
+      anthropicModerationStatus = res.status === 401 ? 'authentication_failed' : res.status === 403 ? 'access_denied' : res.status === 429 ? 'rate_limited' : 'api_error';
+      // Invalid or inaccessible credentials cannot recover until updated in Railway.
+      // Avoid hammering the provider and ensure 'none' cannot trigger punishment.
+      anthropicRetryAt = Date.now() + ([401,403].includes(res.status) ? 60*60*1000 : res.status===429 ? 5*60*1000 : 60*1000);
       return 'none';
     }
-    if (!data.content || !data.content[0] || !data.content[0].text) { console.warn('[AI] Empty model response'); return 'none'; }
+    if (!data.content || !data.content[0] || !data.content[0].text) { console.warn('[AI] Empty model response'); anthropicModerationStatus='empty_response'; return 'none'; }
+    anthropicModerationStatus='operational';
     return data.content[0].text.trim().toLowerCase();
   } catch(e) {
-    console.error('AI error:', e.message);
-    return '';
+    anthropicModerationStatus='network_error';
+    anthropicRetryAt=Date.now()+60*1000;
+    console.warn('[AI] Anthropic request unavailable:',e.name||'network_error');
+    return 'none';
   }
 }
 
@@ -2512,6 +2519,7 @@ function startHealthServer() {
       status: 'ok',
       rcon: connected ? 'connected' : 'disconnected',
       aiManager: aiManagerApi.isConfigured() ? 'configured' : 'not_configured',
+      anthropicModeration: anthropicModerationStatus,
       uptimeSeconds: Math.floor(process.uptime())
     });
     res.setHeader('Content-Type', 'application/json');
