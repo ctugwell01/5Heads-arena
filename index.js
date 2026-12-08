@@ -921,8 +921,8 @@ function isPlayerItemSpawnRequest(value) {
     .replace(/\s+/g,' ').trim().replace(/[?!. ]+$/,'');
   if(t.length>150)return false;
   if(/\b(?:spawn points?|spawn locations?|respawn|spawn system|bugged|broken|fix|add more|new mode|feature)\b/.test(t))return false;
-  return /^(?:(?:hey|yo|bro|mate|please)[, ]+)*(?:can|could|would|will)\s+(?:you|u|staff|admins?|owners?|someone|anyone)\s+(?:please\s+)?(?:spawn|give)\s+(?:(?:me|us)\s+)?(?:one|it|some|this|that|an?\s+[\w-]+(?:\s+[\w-]+){0,3}|[\w-]+\s+(?:for\s+)?(?:me|us))\s*(?:in|for\s+(?:me|us))?$/.test(t)
-    || /^(?:can|could|will|would)\s+(?:you|u|staff|admins?|owners?|someone|anyone)\s+(?:please\s+)?(?:spawn\s+(?:an?\s+)?[\w-]+|give\s+me\s+(?:an?\s+)?[\w-]+)(?:\s+(?:in|for\s+me))?$/.test(t)
+  return /^(?:(?:hey|yo|bro|mate|please)[, ]+)*(?:can|could|would|will)\s+(?:(?:the\s+)?(?:staff|admins?|owners?)|you|u|someone|anyone)\s+(?:please\s+)?(?:spawn|give)\s+(?:(?:me|us)\s+)?(?:one|it|some|this|that|an?\s+[\w-]+(?:\s+[\w-]+){0,3}|[\w-]+\s+(?:for\s+)?(?:me|us))\s*(?:in|for\s+(?:me|us))?$/.test(t)
+    || /^(?:can|could|will|would)\s+(?:(?:the\s+)?(?:staff|admins?|owners?)|you|u|someone|anyone)\s+(?:please\s+)?(?:spawn\s+(?:an?\s+)?[\w-]+|give\s+me\s+(?:an?\s+)?[\w-]+)(?:\s+(?:in|for\s+me))?$/.test(t)
     || /^(?:do|does)\s+(?:staff|admins?|owners?)\s+(?:spawn|give)\s+(?:items?|weapons?|guns?|loot|stuff)\s+(?:for|to)\s+players?$/.test(t);
 }
 const itemSpawnReplyCooldowns=new Map();
