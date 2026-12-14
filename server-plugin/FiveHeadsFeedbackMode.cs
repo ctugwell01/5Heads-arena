@@ -8,7 +8,7 @@ using Oxide.Core.Plugins;
 
 namespace Carbon.Plugins;
 
-[Info("FiveHeadsFeedbackMode", "5HeadNN", "1.2.0")]
+[Info("FiveHeadsFeedbackMode", "5HeadNN", "1.3.0")]
 [Description("Read-only server console lookup of a connected player's CoreLobby mode.")]
 public class FiveHeadsFeedbackMode : CarbonPlugin
 {
@@ -16,6 +16,7 @@ public class FiveHeadsFeedbackMode : CarbonPlugin
 
     private void OnServerInitialized()
     {
+        timer.Every(5f, SampleConnectedPlayers);
         Puts("Feedback mode lookup ready. Console command: fiveheads.feedbackmode <SteamID64>");
     }
 
@@ -23,18 +24,139 @@ public class FiveHeadsFeedbackMode : CarbonPlugin
     private readonly Dictionary<ulong, long> lastTerrainEvent = new();
     private readonly Dictionary<ulong, string> lastKnownMode = new();
     private readonly Dictionary<ulong, List<GameEvent>> history = new();
+    // Bounded in-memory samples: 120 per connected player, 5-second cadence.
+    private readonly Dictionary<ulong, List<Sample>> samples = new();
+    private readonly Dictionary<ulong, Dictionary<string, long>> activeFlags = new();
+    private readonly Dictionary<ulong, long> lastAnomaly = new();
+    private long lastAnomalyGlobal;
+    private class Sample
+    {
+        public long at;
+        public int? ping_ms;
+        public double? fps;
+        public bool? alive, sleeping, spectating;
+        public float? health;
+        public int? cell_x, cell_z;
+    }
+    private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private int? ReadPing(BasePlayer player)
+    {
+        try { var c = player?.net?.connection; return c == null ? (int?)null : Network.Net.sv.GetAveragePing(c); }
+        catch { return null; }
+    }
+    private bool? ReadBool(BasePlayer player, string method)
+    {
+        try { return player.GetType().GetMethod(method, Type.EmptyTypes)?.Invoke(player, null) is bool b ? b : (bool?)null; }
+        catch { return null; }
+    }
+    private double? ReadFps()
+    {
+        var dt = UnityEngine.Time.smoothDeltaTime;
+        return dt > 0 && !float.IsInfinity(dt) ? Math.Round(1.0 / dt, 1) : (double?)null;
+    }
+    private Sample Capture(BasePlayer player, long at, double? fps)
+    {
+        var dead = ReadBool(player, "IsDead");
+        var sample = new Sample { at = at, ping_ms = ReadPing(player), fps = fps,
+            alive = dead.HasValue ? !dead.Value : (bool?)null,
+            sleeping = ReadBool(player, "IsSleeping"), spectating = ReadBool(player, "IsSpectating") };
+        try {
+            var pos = player.transform.position;
+            if (!float.IsNaN(pos.x) && !float.IsInfinity(pos.x) && !float.IsNaN(pos.z) && !float.IsInfinity(pos.z)) {
+                sample.cell_x = (int)Math.Floor(pos.x / 25.0) * 25;
+                sample.cell_z = (int)Math.Floor(pos.z / 25.0) * 25;
+            }
+            if (!float.IsNaN(player.health) && !float.IsInfinity(player.health)) sample.health = player.health;
+        } catch { }
+        return sample;
+    }
+    private void SampleConnectedPlayers()
+    {
+        var now = Now();
+        var fps = ReadFps();
+        var connected = new HashSet<ulong>();
+        foreach (var player in BasePlayer.activePlayerList)
+        {
+            if (player == null || !player.IsConnected) continue;
+            try {
+                var id = (ulong)player.userID;
+                connected.Add(id);
+                if (!samples.TryGetValue(id, out var list)) samples[id] = list = new List<Sample>();
+                var sample = Capture(player, now, fps);
+                list.RemoveAll(x => now - x.at > 600000);
+                list.Add(sample);
+                if (list.Count > 120) list.RemoveRange(0, list.Count - 120);
+                CheckAnomaly(id, now, list);
+            } catch { }
+        }
+        foreach (var id in samples.Keys.Where(id => !connected.Contains(id)).ToArray()) {
+            samples.Remove(id); activeFlags.Remove(id); lastAnomaly.Remove(id); history.Remove(id);
+        }
+    }
+    private object Stats(IEnumerable<double> values)
+    {
+        var v = values.ToArray();
+        return v.Length == 0 ? null : new { count = v.Length, min = Math.Round(v.Min(), 1), max = Math.Round(v.Max(), 1), avg = Math.Round(v.Average(), 1) };
+    }
+    private void CheckAnomaly(ulong id, long now, List<Sample> list)
+    {
+        if (now - lastAnomalyGlobal < 60000 || (lastAnomaly.TryGetValue(id, out long last) && now - last < 300000)) return;
+        string kind = null;
+        if (activeFlags.TryGetValue(id, out var flags) && flags.TryGetValue("movement_lock", out long start) && now - start > 30000)
+            kind = "prolonged_movement_lock";
+        else if (history.TryGetValue(id, out var events) && events.Count(e => e.kind == "respawn" && now - e.at <= 30000) >= 4)
+            kind = "rapid_respawns";
+        else if (list.Count >= 3 && list.Skip(list.Count - 3).All(x => x.ping_ms.HasValue && x.ping_ms.Value >= 250))
+            kind = "sustained_high_ping";
+        if (kind == null) return;
+        lastAnomaly[id] = lastAnomalyGlobal = now;
+        // Advisory only: legitimate round rules or normal play can cause these signals.
+        Puts("[5HEADS_DIAGNOSTIC] " + JsonConvert.SerializeObject(new { kind, at = now }));
+    }
+    // Optional trusted server-plugin integration. No commands or player state changes.
+    private void OnFiveHeadsFeedbackSignal(ulong id, string kind)
+    {
+        if (kind == null || !new[] { "movement_lock_on", "movement_lock_off", "spawn_protection_on", "spawn_protection_off", "teleport", "teleport_failed", "round_start", "round_end", "weapon_issued", "weapon_missing", "plugin_error", "mode_transition_failed" }.Contains(kind)) return;
+        if (!samples.ContainsKey(id) && !BasePlayer.activePlayerList.Any(p => p != null && p.IsConnected && (ulong)p.userID == id)) return;
+        if (kind.StartsWith("movement_lock_") || kind.StartsWith("spawn_protection_")) {
+            if (!activeFlags.TryGetValue(id, out var flags)) activeFlags[id] = flags = new Dictionary<string, long>();
+            var key = kind.StartsWith("movement_lock_") ? "movement_lock" : "spawn_protection";
+            if (kind.EndsWith("_on")) { if (!flags.ContainsKey(key)) flags[key] = Now(); }
+            else flags.Remove(key);
+        }
+        Record(id, kind);
+    }
+    private object Diagnostics(ulong id, long now, BasePlayer player)
+    {
+        var list = samples.TryGetValue(id, out var values) ? values.Where(x => now - x.at <= 600000).ToArray() : Array.Empty<Sample>();
+        var recent = list.Where(x => now - x.at <= 300000).ToArray();
+        var peerPings = samples.Where(p => p.Key != id && p.Value.Count > 0)
+            .Select(p => p.Value[p.Value.Count-1]).Where(x => now - x.at <= 15000 && x.ping_ms.HasValue).Select(x => (double)x.ping_ms.Value);
+        var current = player == null ? null : Capture(player, now, ReadFps());
+        var flags = activeFlags.TryGetValue(id, out var f) ? f : null;
+        var lastRespawn = history.TryGetValue(id, out var h) ? h.LastOrDefault(e => e.kind == "respawn") : null;
+        // Packet loss and true network jitter are not available from the verified ping API.
+        return new {
+            ping_5m = Stats(recent.Where(x => x.ping_ms.HasValue).Select(x => (double)x.ping_ms.Value)),
+            ping_10m = Stats(list.Where(x => x.ping_ms.HasValue).Select(x => (double)x.ping_ms.Value)),
+            peer_ping = Stats(peerPings), fps_5m = Stats(recent.Where(x => x.fps.HasValue).Select(x => x.fps.Value)),
+            state = current, active_flags = flags, last_respawn_at = lastRespawn?.at,
+            replay = list.Where(x => now - x.at <= 60000).Reverse().Take(12).Reverse().ToArray()
+        };
+    }
     private class GameEvent
     {
         public string kind;
         public long at;
+        public int? ping_ms;
     }
-    private void Record(ulong id, string kind)
+    private void Record(ulong id, string kind, BasePlayer player = null)
     {
         if (!history.TryGetValue(id, out var list)) history[id] = list = new List<GameEvent>();
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         list.RemoveAll(e => now - e.at > 600000);
-        list.Add(new GameEvent { kind = kind, at = now });
-        if (list.Count > 8) list.RemoveAt(0);
+        list.Add(new GameEvent { kind = kind, at = now, ping_ms = player != null ? ReadPing(player) : samples.TryGetValue(id, out var observed) && observed.Count > 0 && now - observed[observed.Count-1].at <= 10000 ? observed[observed.Count-1].ping_ms : null });
+        if (list.Count > 40) list.RemoveAt(0);
     }
     private string CurrentPlayerMode(ulong id)
     {
@@ -57,7 +179,7 @@ public class FiveHeadsFeedbackMode : CarbonPlugin
     {
         if (player == null) return;
         ulong id = (ulong)player.userID;
-        Record(id, "death");
+        Record(id, "death", player);
         try
         {
             var position = player.transform.position;
@@ -84,7 +206,7 @@ public class FiveHeadsFeedbackMode : CarbonPlugin
         }
         catch (Exception e) { PrintWarning("Terrain event capture failed: " + e.GetType().Name); }
     }
-    private void OnPlayerRespawned(BasePlayer player) { if (player != null) Record((ulong)player.userID, "respawn"); }
+    private void OnPlayerRespawned(BasePlayer player) { if (player != null) Record((ulong)player.userID, "respawn", player); }
     private void OnCoreLobbyGamemodeStateChanged(ulong id, bool inGamemode)
     {
         Record(id, inGamemode ? "mode_join" : "mode_leave");
@@ -98,6 +220,7 @@ public class FiveHeadsFeedbackMode : CarbonPlugin
         if (player == null) return;
         var id = (ulong)player.userID;
         history.Remove(id);
+        samples.Remove(id); activeFlags.Remove(id); lastAnomaly.Remove(id);
         lastKnownMode.Remove(id);
         lastTerrainEvent.Remove(id);
     }
@@ -131,9 +254,10 @@ public class FiveHeadsFeedbackMode : CarbonPlugin
         double? fps = null;
         string map = null;
         int? cellX = null, cellZ = null;
+        BasePlayer player = null;
         try
         {
-            var player = BasePlayer.activePlayerList.FirstOrDefault(p => p != null && p.IsConnected && (ulong)p.userID == id);
+            player = BasePlayer.activePlayerList.FirstOrDefault(p => p != null && p.IsConnected && (ulong)p.userID == id);
             var core = CoreLobby ?? plugins.Find("CoreLobby");
             if (core == null) status = "corelobby_not_loaded";
             else if (player == null) status = "player_not_online";
@@ -199,7 +323,7 @@ public class FiveHeadsFeedbackMode : CarbonPlugin
         catch (Exception ex) { status = "lookup_error:" + ex.GetType().Name; mode = null; }
         long observed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var events = history.TryGetValue(id, out var list) ? list.Where(e => observed - e.at <= 600000).ToArray() : Array.Empty<GameEvent>();
-        var result = JsonConvert.SerializeObject(new { steam_id = id.ToString(), mode, status, observed_at = observed, map, online, mode_players = modePlayers, ping_ms = ping, estimated_fps = fps, cell_x = cellX, cell_z = cellZ, events });
+        var result = JsonConvert.SerializeObject(new { steam_id = id.ToString(), mode, status, observed_at = observed, map, online, mode_players = modePlayers, ping_ms = ping, estimated_fps = fps, cell_x = cellX, cell_z = cellZ, events, diagnostics = Diagnostics(id, observed, player), telemetry_version = "1.3.0" });
         arg.ReplyWith(result);
     }
 }
