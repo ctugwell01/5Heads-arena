@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node index.js",
-    "check": "node --check index.js && node --check ai-manager-api.js && node --check prison-logs.js && node --check manual-prison-events.js",
+    "check": "node --check index.js && node --check ai-manager-api.js && node --check prison-logs.js && node --check manual-prison-events.js && node --check feedback-diagnostics.js && node --test test/feedback-diagnostics.test.js",
     "test": "node --test"
   },
   "dependencies": {
