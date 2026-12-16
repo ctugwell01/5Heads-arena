@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("FiveHeadsSecurityBridge", "5Heads", "1.0.0")]
+    [Info("FiveHeadsSecurityBridge", "5Heads", "1.1.0")]
     [Description("Monitoring-only native anti-hack upload and separately authorised Prison management")]
     public class FiveHeadsSecurityBridge : RustPlugin
     {
@@ -179,6 +179,34 @@ namespace Oxide.Plugins
             }
             return rows;
         }
+        // All connected players, plus exact in-game Prison permissions for staff.
+        // No group names, unrelated permission grants, IP addresses or private notes are uploaded.
+        private JArray StaffPermissions()
+        {
+            var candidates=new HashSet<string>();
+            foreach(string grant in permission.GetPermissionUsers("prison.use").Concat(permission.GetPermissionUsers("prison.unjail")))
+            {
+                var m=System.Text.RegularExpressions.Regex.Match(grant??"",@"^7656119\d{10}(?=\s|$)");
+                if(m.Success)candidates.Add(m.Value);
+            }
+            foreach(string group in permission.GetGroups())
+            {
+                if(!permission.GroupHasPermission(group,"prison.use")&&!permission.GroupHasPermission(group,"prison.unjail"))continue;
+                foreach(string member in permission.GetUsersInGroup(group))
+                {
+                    var m=System.Text.RegularExpressions.Regex.Match(member??"",@"^7656119\d{10}(?=\s|$)");
+                    if(m.Success)candidates.Add(m.Value);
+                }
+            }
+            var rows=new JArray();
+            foreach(string id in candidates)
+            {
+                bool jail=permission.UserHasPermission(id,"prison.use"), release=permission.UserHasPermission(id,"prison.unjail");
+                if(jail||release)rows.Add(JObject.FromObject(new {steamId=id,jail=jail,release=release}));
+            }
+            if(rows.Count>500)throw new Exception("Staff permission list exceeds safe limit");
+            return rows;
+        }
         private void Sync()
         {
             var snapshot=Prison.Call("ApiWebsitePrisonSnapshot") as string;
@@ -189,7 +217,13 @@ namespace Oxide.Plugins
                 knownJailed=new HashSet<string>(players.Where(x=>(string)x["state"]=="jailed").Select(x=>(string)x["steamId"]));
             } catch {knownJailed.Clear();nextSync=Now()+60000;PrintWarning("Prison data layout unavailable; read-only snapshot paused.");return;}
             if(players.Count>500) {nextSync=Now()+60000;PrintWarning("Prison snapshot exceeds bridge limit; not uploading incomplete state.");return;}
-            string body=JsonConvert.SerializeObject(new {players=players,actions=adapterAvailable&&settings.AllowManualPrisonActions,result=pendingResult});
+            JArray roster,staff;
+            try {
+                roster=new JArray(BasePlayer.activePlayerList.Where(p=>p!=null&&p.IsConnected).Select(p=>JObject.FromObject(new {steamId=p.UserIDString,name=Limit(p.displayName,80)})));
+                if(roster.Count>1500)throw new Exception("Roster limit");
+                staff=StaffPermissions();
+            } catch {nextSync=Now()+60000;PrintWarning("Roster or staff permissions unavailable; snapshot paused.");return;}
+            string body=JsonConvert.SerializeObject(new {players=players,actions=adapterAvailable&&settings.AllowManualPrisonActions,result=pendingResult,roster=roster,staff=staff});
             if(Encoding.UTF8.GetByteCount(body)>240000) {nextSync=Now()+60000;return;}
             syncBusy=true;
             webrequest.Enqueue(root+"/api/prison/sync",body,(code,response)=>{
@@ -207,7 +241,10 @@ namespace Oxide.Plugins
                     // Native evidence cannot reach this branch. Only an explicit authenticated
                     // owner's separate queue can supply this command and manual actions are opt-in.
                     string status="rejected";
-                    if(adapterAvailable && settings.AllowManualPrisonActions && Prison!=null && (action=="jail"||action=="release")) {
+                    string actor=(string)command["actor"];
+                    bool ownerOverride=(bool?)command["ownerOverride"]??false;
+                    bool actorAllowed=ownerOverride || (!string.IsNullOrEmpty(actor)&&permission.UserHasPermission(actor,action=="jail"?"prison.use":"prison.unjail"));
+                    if(adapterAvailable && settings.AllowManualPrisonActions && Prison!=null && actorAllowed && (action=="jail"||action=="release")) {
                         // Claim is at-most-once on the website. If interrupted, do not retry.
                         status="unknown";
                         pendingResult=new ActionResult{id=id,status=status};
