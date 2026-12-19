@@ -9,10 +9,11 @@ using System.Linq;
 
 namespace Oxide.Plugins
 {
-    [Info("Prison", "5HeadNN", "3.4.6")]
+    [Info("Prison", "5HeadNN", "3.4.7")]
     [Description("Prison system with detailed in-game admin UI — /prison to open")]
     public class Prison : RustPlugin
     {
+        private const string AppealNotice = "To appeal, open a ticket at https://5ha.io/support";
         [PluginReference] Plugin RaceTrack;
         [PluginReference] Plugin Payback3;
 
@@ -667,7 +668,7 @@ namespace Oxide.Plugins
         private void TimeLeftCommand(BasePlayer player, string command, string[] args)
         {
             if (!IsJailed(player)) { player.ChatMessage("<color=#ffaa00>[5Heads Arena]</color> You're not jailed."); return; }
-            player.ChatMessage($"<color=#ffaa00>[5Heads Arena]</color>{DescribeRemainingForPlayer(player.userID)}");
+            player.ChatMessage($"<color=#ffaa00>[5Heads Arena]</color>{DescribeRemainingForPlayer(player.userID)}\n{AppealNotice}");
         }
 
         [ChatCommand("jailpending")]
@@ -749,7 +750,7 @@ namespace Oxide.Plugins
                     });
                 }
                 else NextTick(() => ForceReturnToPrison(player));
-                player.ChatMessage($"<color=#ff0000>You're jailed {DescribeSentenceForPlayer(player.userID)}. Reason: {reason}</color>");
+                player.ChatMessage($"<color=#ff0000>You're jailed {DescribeSentenceForPlayer(player.userID)}. Reason: {CleanAnnouncementText(reason)}</color>\n{AppealNotice}");
                 StartFakeReleaseTimer(player);
                 StartHeliSound(player);
                 StartDeathSound(player);
@@ -760,7 +761,7 @@ namespace Oxide.Plugins
             string cleanReason = CleanAnnouncementText(reason);
             long sentence = jailDurations[player.userID];
             string lengthText = sentence <= 0 ? "permanently" : "for " + FormatAnnouncementDuration(sentence);
-            Server.Broadcast($"<color=#16c36a>[5Heads Arena]</color> <color=#ffcd36>{cleanName}({player.userID})</color> locked up {lengthText} - <color=#ffcd36>Reason: {cleanReason}</color>");
+            Server.Broadcast($"<color=#16c36a>[5Heads Arena]</color> <color=#ffcd36>{cleanName}({player.userID})</color> locked up {lengthText} - <color=#ffcd36>Reason: {cleanReason}</color>\n{AppealNotice}");
             ReportPrisonToArenaBot(player, displayName, reason);
         }
 
@@ -827,7 +828,7 @@ namespace Oxide.Plugins
             if (!savedInventories.ContainsKey(player.userID)) SaveInventory(player);
             timer.Once(1f, () => { if (player == null || !player.IsConnected) return; EquipPrisonUniform(player); RenamePlayer(player); MutePlayer(player); });
             StartPositionTimer();
-            player.ChatMessage($"<color=#ff0000>Welcome back to prison, shitter.{DescribeRemainingForPlayer(player.userID)}</color>");
+            player.ChatMessage($"<color=#ff0000>Welcome back to prison, shitter.{DescribeRemainingForPlayer(player.userID)}</color>\n{AppealNotice}");
             NextTick(() => ForceReturnToPrison(player));
             StartFakeReleaseTimer(player); StartHeliSound(player); StartDeathSound(player);
         }
