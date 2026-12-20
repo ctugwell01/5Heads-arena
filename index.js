@@ -3,6 +3,7 @@ const fs = require('fs');
 const http = require('http');
 const { buildPrisonEmbeds } = require('./prison-logs');
 const { parseManualPrisonEvent } = require('./manual-prison-events');
+const { recordVoiceRequest, confirmVoiceRequest, discordMessageUrl } = require('./voice-prison-report');
 const { createAiManagerApi } = require('./ai-manager-api');
 
 const RCON_HOST = process.env.RCON_HOST;
@@ -1867,14 +1868,15 @@ async function postCommunityLog(label, webhook, channelId, embed, issue = null) 
   }
 }
 
-async function postPrisonLog(label, webhook, channelId, embed) {
+async function postPrisonLog(label, webhook, channelId, embed, captureLink=false) {
   // Fail closed: never send a reason-bearing owner log to the generic Discord
   // webhook, which may target a publicly visible channel.
   if (!webhook && !DISCORD_BOT_TOKEN) {
     console.warn('[DISCORD] ' + label + ' prison logging is not configured (set its webhook or DISCORD_BOT_TOKEN)');
     return false;
   }
-  const url = webhook || 'https://discord.com/api/v10/channels/' + channelId + '/messages';
+  let url = webhook || 'https://discord.com/api/v10/channels/' + channelId + '/messages';
+  if(webhook && captureLink){try{const u=new URL(url);if(u.protocol==='https:'&&['discord.com','discordapp.com'].includes(u.hostname)){u.searchParams.set('wait','true');url=u.toString();}}catch(_){}}
   const headers = { 'Content-Type': 'application/json' };
   if (!webhook) headers.Authorization = 'Bot ' + DISCORD_BOT_TOKEN;
 
@@ -1892,6 +1894,7 @@ async function postPrisonLog(label, webhook, channelId, embed) {
       return false;
     }
     console.log('[DISCORD] ' + label + ' prison log delivered');
+    if(captureLink){try{return discordMessageUrl(await response.json())||true;}catch(_){}}
     return true;
   } catch (e) {
     console.error('[DISCORD] ' + label + ' prison log error: ' + e.message);
@@ -1902,28 +1905,39 @@ async function postPrisonLog(label, webhook, channelId, embed) {
 async function sendDiscordAlert(username, userId, reason, offence, time, durationSeconds) {
   const embeds = buildPrisonEmbeds(username, userId, reason, offence, time, durationSeconds);
   // Send separate payloads: only the owner channel ever receives the reason.
-  await Promise.all([
-    postPrisonLog('OWNER', DISCORD_OWNER_LOG_WEBHOOK, DISCORD_OWNER_CHANNEL_ID, embeds.owner),
+  const [ownerResult]=await Promise.all([
+    postPrisonLog('OWNER', DISCORD_OWNER_LOG_WEBHOOK, DISCORD_OWNER_CHANNEL_ID, embeds.owner, true),
     postPrisonLog('VIP', DISCORD_VIP_LOG_WEBHOOK, DISCORD_VIP_CHANNEL_ID, embeds.vip)
   ]);
+  return typeof ownerResult==='string'?ownerResult:'';
 }
 
 // Called when a Rust-side jail/prison UI plugin explicitly reports a completed
 // manual incarceration via a tagged server-console message.
 async function manualPrisonPlayer(event) {
+  const voiceRecord=confirmVoiceRequest(prisonHistory,event);
+  if(voiceRecord){
+    recentlyLoggedPrison(event.userId);
+    savePrisonHistory();
+    console.log('[PRISON EVENT] Voice request confirmed by server for '+event.userId);
+    const url=await sendDiscordAlert(event.username,event.userId,event.reason,null,voiceRecord.confirmedAt,event.durationSeconds);
+    if(url){voiceRecord.ownerLogUrl=url;savePrisonHistory();}
+    return;
+  }
   if (recentlyLoggedPrison(event.userId)) {
     console.log('[PRISON EVENT] Duplicate ignored for ' + event.userId);
     return;
   }
   const imprisonedAt = new Date().toISOString();
   if (!prisonHistory[event.userId]) prisonHistory[event.userId] = [];
-  const manualRecord={reason:event.reason,time:imprisonedAt,username:event.username,source:'admin-ui',
+  const manualRecord={reason:event.reason,time:imprisonedAt,username:event.username,source:event.reason.toLowerCase()==='voice chat slur detected'?'voice-server':'admin-ui',
     evidence:snapshotModerationEvidence(event.userId,'manual-ui')};
   prisonHistory[event.userId].push(manualRecord);
   trackModerationFollowups(manualRecord);
   savePrisonHistory();
   console.log('[PRISON EVENT] UI event received for ' + event.userId);
-  await sendDiscordAlert(event.username, event.userId, event.reason, null, imprisonedAt, event.durationSeconds);
+  const ownerLogUrl=await sendDiscordAlert(event.username, event.userId, event.reason, null, imprisonedAt, event.durationSeconds);
+  if(ownerLogUrl){manualRecord.ownerLogUrl=ownerLogUrl;savePrisonHistory();}
 }
 
 let lastPrisonTestAt = 0;
@@ -1946,17 +1960,24 @@ async function sendPrisonTestLogs() {
   console.log('[DISCORD TEST] Owner=' + entries[0] + ', VIP=' + entries[1]);
 }
 
-function requestVoicePrison(userId) {
-  // Voice punishment is owned by the Rust Prison plugin so every detector uses
-  // the same escalation ladder and duplicate jail requests are ignored there.
-  sendRcon('prison ' + userId + ' Voice chat slur detected');
+function requestVoicePrison(userId, username, transcript) {
+  // Preserve existing Rust escalation and execution; a sent request is NOT a confirmed jail.
+  if(!/^7656119\d{10}$/.test(String(userId)))return false;
+  const sent=sendRcon('prison ' + userId + ' Voice chat slur detected');
+  try{
+    const entry=recordVoiceRequest(prisonHistory,{steamId:String(userId),username:safeStaffText(username,80),transcript:safeStaffText(transcript,300),sent,evidence:snapshotModerationEvidence(userId,'voice-request')});
+    if(entry){if(entry.created)trackModerationFollowups(entry.record);savePrisonHistory();}
+    console.log('[VOICE PRISON REPORT] '+userId+' request '+(sent?'sent; awaiting confirmation':'not sent'));
+  }catch(e){console.warn('[VOICE PRISON REPORT] Persistence failed');}
+  return sent;
 }
 
-async function prisonPlayer(userId, username, reason) {
+async function prisonPlayer(userId, username, reason, voiceTranscript) {
   if (prisoned.has(userId)) return;
   prisoned.add(userId);
   recentlyLoggedPrison(userId);
   const evidence=snapshotModerationEvidence(userId,'automated');
+  if(voiceTranscript){evidence.messages.push({at:new Date().toISOString(),player:safeStaffText(username,60),steamId:String(userId),text:safeStaffText(voiceTranscript,300),channel:'voice transcript (unverified)',phase:'before_or_trigger'});}
   delete messageHistory[userId];
   if (!prisonHistory[userId]) prisonHistory[userId] = [];
   const imprisonedAt = new Date().toISOString();
@@ -2085,7 +2106,7 @@ function connect() {
         console.log('[VOICE CHECK] text="' + voiceText + '" blocked=' + containsBlockedWord(voiceText) + ' prisoned=' + prisoned.has(voiceSteamId));
         if (prisoned.has(voiceSteamId)) return;
         if (containsBlockedWord(voiceText)) {
-          requestVoicePrison(voiceSteamId);
+          requestVoicePrison(voiceSteamId,voiceUsername,voiceText);
           if (DISCORD_RECORDINGS_WEBHOOK && global.pendingAudio && global.pendingAudio[voiceSteamId]) {
             try {
               const audioData = global.pendingAudio[voiceSteamId];
@@ -2117,7 +2138,7 @@ function connect() {
         const voiceSlurPending = callAI('You are moderating a Rust game server voice chat. Speech-to-text software censors slurs by replacing them with similar sounding words. Does this transcript clearly contain hate speech, discriminatory abuse or a real-world threat? Speech-to-text frequently mistranscribes harmless similar-sounding words. Never infer a slur merely because a word sounds like one; when uncertain answer no. Consider full sentence context.' + getVoiceExamplePrompt() + ' Reply yes or no only. Message: "' + voiceText + '"', 5);
         const vThreat = await callAI("Rust game server voice chat moderation. Does this contain a REAL serious threat like telling someone to kill themselves or explicit violent threats toward a real person? Gaming callouts like run you over, shoot you, kill you in game are NOT threats. Answer yes or no only. Message: \"" + voiceText + "\"", 5);
         if (vThreat === 'yes') {
-          await prisonPlayer(voiceSteamId,voiceUsername,'Threats');
+          await prisonPlayer(voiceSteamId,voiceUsername,'Threats',voiceText);
           if (DISCORD_VOICE_WEBHOOK) {
             await fetch(DISCORD_VOICE_WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: [{ title: '🎙️ Voice Threat — Auto Moderation', color: 15105570, fields: [{ name: 'Player', value: voiceUsername, inline: true }, { name: 'Steam', value: 'https://steamcommunity.com/profiles/' + voiceSteamId, inline: true }, { name: 'Said', value: voiceText, inline: false }], timestamp: new Date().toISOString() }] }) }).catch(function(e) {});
           }
@@ -2127,7 +2148,7 @@ function connect() {
         const vSlur = await voiceSlurPending;
         // Do not automatically train voice examples from uncertain AI responses.
         if (vSlur === 'yes') {
-          requestVoicePrison(voiceSteamId);
+          requestVoicePrison(voiceSteamId,voiceUsername,voiceText);
           if (DISCORD_VOICE_WEBHOOK) {
             await fetch(DISCORD_VOICE_WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: [{ title: '🎙️ Voice Hate Speech — Auto Moderation', color: 15158332, fields: [{ name: 'Player', value: voiceUsername, inline: true }, { name: 'Steam', value: 'https://steamcommunity.com/profiles/' + voiceSteamId, inline: true }, { name: 'Said', value: voiceText, inline: false }], timestamp: new Date().toISOString() }] }) }).catch(function(e) {});
           }
@@ -2151,9 +2172,9 @@ function connect() {
             body: JSON.stringify({ embeds: [{ title: '🎙️ Voice Hate Speech — Auto Moderation', color: 15158332, fields: [{ name: 'Player', value: voiceUsername, inline: true }, { name: 'Steam', value: 'https://steamcommunity.com/profiles/' + voiceSteamId, inline: true }, { name: 'Said', value: voiceText, inline: false }], timestamp: new Date().toISOString() }] })
           }).catch(function(e) { console.error('Discord voice error:', e.message); });
         }
-        if (containsBlockedWord(voiceText)) { requestVoicePrison(voiceSteamId); return; }
+        if (containsBlockedWord(voiceText)) { requestVoicePrison(voiceSteamId,voiceUsername,voiceText); return; }
         if (warnedPlayers.has(voiceSteamId)) {
-          requestVoicePrison(voiceSteamId);
+          requestVoicePrison(voiceSteamId,voiceUsername,voiceText);
           warnedPlayers.delete(voiceSteamId);
         } else {
           warnedPlayers.add(voiceSteamId);
@@ -2330,16 +2351,16 @@ if (text.startsWith('!block ')) {
         console.log('[VOICE TRANSCRIPT] ' + voiceUsername + ': ' + voiceText);
 
         if (containsBlockedWord(voiceText)) {
-          await prisonPlayer(voiceUserId, voiceUsername, 'HateSpeech');
+          await prisonPlayer(voiceUserId, voiceUsername, 'HateSpeech',voiceText);
           return;
         }
         const voiceSlurPending = callAI('You are a multilingual content moderator. Does this voice chat transcript contain racial slurs, hate speech or discriminatory language in any language?' + getVoiceExamplePrompt() + ' Reply yes or no only. Message: "' + voiceText + '"', 5);
         const vThreat = await callAI("Rust game server voice chat moderation. Does this contain a REAL serious threat like telling someone to kill themselves or explicit violent threats toward a real person outside of gameplay? Gaming callouts are NOT threats. Answer yes or no only. Message: \"" + voiceText + "\"", 5);
-        if (vThreat === 'yes') { await prisonPlayer(voiceUserId,voiceUsername,'Threats'); return; }
+        if (vThreat === 'yes') { await prisonPlayer(voiceUserId,voiceUsername,'Threats',voiceText); return; }
         const vSlur = await voiceSlurPending;
         // Do not automatically train voice examples from uncertain AI responses.
         if (vSlur === 'yes') {
-          await prisonPlayer(voiceUserId,voiceUsername,'HateSpeech');
+          await prisonPlayer(voiceUserId,voiceUsername,'HateSpeech',voiceText);
           warnedPlayers.delete(voiceUserId);
         }
         return;
@@ -2543,7 +2564,7 @@ function handleModerationFeed(req,res) {
       if(!h || typeof h!=='object' || !Number.isFinite(Date.parse(h.time)))continue;
       const time=new Date(h.time).toISOString();
       const reason=safeStaffText(h.reason||'Reason not recorded',250);
-      const source=h.source==='admin-ui'?'Manual UI':'Moderation bot / imported';
+      const source=h.source==='voice-request'?'Railway voice moderation':h.source==='voice-server'?'Rust voice jail event':h.source==='admin-ui'?'Manual UI':'Moderation bot / imported';
       const key=[steamId,time,reason,source].join('|');
       const id=crypto.createHash('sha256').update(key).digest('hex').slice(0,40);
       const evidence=h.evidence && Date.parse(h.evidence.expiresAt||0)>Date.now() ? h.evidence : null;
@@ -2554,7 +2575,7 @@ function handleModerationFeed(req,res) {
       })) : [];
       if(caseFilter && id!==caseFilter)continue;
       cases.push({id,steamId,username:safeStaffText(h.username||'',80),reason,time,source,
-        evidenceAvailable:messages.length>0,evidence:messages});
+        evidenceAvailable:messages.length>0,evidence:messages,requestStatus:h.requestStatus||undefined,confirmedAt:h.confirmedAt||undefined,durationSeconds:Number.isSafeInteger(h.durationSeconds)?h.durationSeconds:undefined,ownerLogUrl:typeof h.ownerLogUrl==='string'&&/^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}\/\d{17,20}$/.test(h.ownerLogUrl)?h.ownerLogUrl:undefined});
     }
   }
   pruneModerationFlags();
