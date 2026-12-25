@@ -44,7 +44,7 @@ Both channels receive alerts for automatic prison events and, once the updated R
 
 The owner and VIP webhooks keep their existing destinations. Jail messages use amber (manual) and red (automatic); confirmed releases use green. Owner logs include reason, staff attribution when supplied, and offence count when known. VIP logs omit those private details. Discord timestamps replace the redundant UTC text field. Steam IDs link to the player profile.
 
-Railway can still consume older jail events. To receive actual manual release and sentence-completed events, install the matching v3.4.7 Prison.cs on the Rust server and reload it. No sentence rules or timer lengths are changed. Offline queued jails from older stored data do not have a recorded judge; no judge name is invented.
+Railway can still consume older jail events. Releases use a separate [5HEADS_PRISON_RELEASE] marker so an older Railway deployment will not confuse them with a jail. Deploy Railway first, then update the Rust plugin. To receive actual manual release and sentence-completed events, install the matching v3.4.7 Prison.cs on the Rust server and reload it. No sentence rules or timer lengths are changed. Offline queued jails from older stored data do not have a recorded judge; no judge name is invented.
 
 ## Prison UI plugin (manual and automatic jail events)
 

@@ -1,16 +1,17 @@
 'use strict';
 
 const EVENT_MARKER = '[5HEADS_PRISON]';
+const RELEASE_MARKER = '[5HEADS_PRISON_RELEASE]';
 
 // Only consume server plugin console messages. Player chat must be rejected by
 // the caller before parsing to prevent forged punishment logs.
 function parseManualPrisonEvent(line) {
   if (typeof line !== 'string' || line.length > 3000) return null;
   if (/\[(?:CHAT|VIPCHAT)\]/i.test(line)) return null;
-  const match = line.match(/(?:^|\]\s*)\[5HEADS_PRISON\]\s*(\{[^\r\n]+\})\s*$/);
+  const match = line.match(/(?:^|\]\s*)\[(5HEADS_PRISON(?:_RELEASE)?)\]\s*(\{[^\r\n]+\})\s*$/);
   if (!match) return null;
   let parsed;
-  try { parsed = JSON.parse(match[1]); } catch (_) { return null; }
+  try { parsed = JSON.parse(match[2]); } catch (_) { return null; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const steamId = String(parsed.steamId || '').trim();
   if (!/^7656119\d{10}$/.test(steamId)) return null;
@@ -20,6 +21,8 @@ function parseManualPrisonEvent(line) {
   // Old plugin events omitted type; retain compatibility with deployed versions.
   const type = parsed.type;
   if (type !== undefined && !['jail', 'release', 'sentence_completed'].includes(type)) return null;
+  const release = match[1] === '5HEADS_PRISON_RELEASE';
+  if (release !== (type === 'release' || type === 'sentence_completed')) return null;
   const event = { userId: steamId, username, reason };
   if (type !== undefined) event.type = type;
   if (typeof parsed.automatic === 'boolean') event.automatic = parsed.automatic;
@@ -35,4 +38,4 @@ function parseManualPrisonEvent(line) {
   return event;
 }
 
-module.exports = { parseManualPrisonEvent, EVENT_MARKER };
+module.exports = { parseManualPrisonEvent, EVENT_MARKER, RELEASE_MARKER };

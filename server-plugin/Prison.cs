@@ -2159,7 +2159,7 @@ namespace Oxide.Plugins
                     judge,
                     automatic
                 });
-                Puts("[5HEADS_PRISON] " + json);
+                Puts((type == "jail" ? "[5HEADS_PRISON] " : "[5HEADS_PRISON_RELEASE] ") + json);
             }
             catch (System.Exception ex)
             {

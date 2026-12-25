@@ -30,9 +30,11 @@ test('ignores invalid durations but still logs the prisoner', function() {
 });
 
 test('parses release event with trusted server marker and rejects unknown event types', () => {
-  const e = parseManualPrisonEvent('[Prison] [5HEADS_PRISON] {"steamId":"76561199205214362","username":"Tester","type":"sentence_completed","durationSeconds":300,"judge":"System"}');
+  const e = parseManualPrisonEvent('[Prison] [5HEADS_PRISON_RELEASE] {"steamId":"76561199205214362","username":"Tester","type":"sentence_completed","durationSeconds":300,"judge":"System"}');
   assert.equal(e.type,'sentence_completed');
   assert.equal(e.durationSeconds,300);
   assert.equal(e.judge,'System');
+  assert.equal(parseManualPrisonEvent('[5HEADS_PRISON] {"steamId":"76561199205214362","type":"release"}'),null);
+  assert.equal(parseManualPrisonEvent('[5HEADS_PRISON_RELEASE] {"steamId":"76561199205214362","type":"jail"}'),null);
   assert.equal(parseManualPrisonEvent('[5HEADS_PRISON] {"steamId":"76561199205214362","type":"unknown"}'),null);
 });
