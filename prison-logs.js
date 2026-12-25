@@ -4,7 +4,7 @@
 // Never reuse owner fields in the VIP message: the reason must not leak.
 function formatPrisonDuration(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds < 0) return null;
-  if (seconds === 0) return 'Permanent';
+  if (seconds === 0) return 'Life Without Parole';
   if (seconds % 86400 === 0) {
     const days = seconds / 86400;
     return days + (days === 1 ? ' day' : ' days');
@@ -79,4 +79,17 @@ function buildReleaseEmbeds(event, time) {
   };
 }
 
-module.exports = { buildPrisonEmbeds, buildReleaseEmbeds, formatPrisonDuration };
+// Match a confirmed server event to an already recorded automatic request.
+function findPendingAutoRecord(records, event, now = Date.now()) {
+  if (event.judge && event.judge !== 'Server Console / Railway Bot') return null;
+  const maxAge = event.judge ? 7 * 86400000 : 120000;
+  return (records || []).findLast(record => {
+    const age = now - Date.parse(record.time);
+    return record.source === 'automated' && record.requestStatus === 'sent' &&
+      !record.confirmedAt && age >= 0 && age <= maxAge &&
+      String(record.reason).toLowerCase() === String(event.reason).toLowerCase();
+  }) || null;
+}
+
+module.exports = { buildPrisonEmbeds, buildReleaseEmbeds, formatPrisonDuration, findPendingAutoRecord };
+

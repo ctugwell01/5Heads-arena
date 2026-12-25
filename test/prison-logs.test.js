@@ -41,7 +41,7 @@ test('Both Discord feeds show the actual sentence duration', function() {
 
 test('Permanent punishments show the sentence without leaking a reason', function() {
   const embeds = buildPrisonEmbeds('Player', '76561199205214362', 'SomeSecretOffence', null, undefined, 0);
-  assert.equal(embeds.vip.fields.find(field => field.name === 'Sentence').value, 'Permanent');
+  assert.equal(embeds.vip.fields.find(field => field.name === 'Sentence').value, 'Life Without Parole');
   assert.equal(JSON.stringify(embeds.vip).includes('SomeSecretOffence'), false);
 });
 
@@ -66,4 +66,16 @@ test('confirmed release events and sentence completions get green embeds', () =>
   assert.doesNotMatch(JSON.stringify(manual.vip), /PrivateAdmin/);
   assert.match(JSON.stringify(manual.owner), /PrivateAdmin/);
   assert.match(JSON.stringify(auto.owner), /Prison System/);
+});
+
+
+test('only matching sent automatic requests get confirmed by the server', () => {
+  const { findPendingAutoRecord } = require('../prison-logs');
+  const now = Date.now();
+  const record = {source:'automated',requestStatus:'sent',reason:'Spamming',time:new Date(now-1000).toISOString()};
+  assert.equal(findPendingAutoRecord([record], {reason:'Spamming',judge:'Server Console / Railway Bot'},now), record);
+  assert.equal(findPendingAutoRecord([record], {reason:'Spamming',judge:'Manual staff'},now), null);
+  assert.equal(findPendingAutoRecord([{...record,requestStatus:'not_sent'}], {reason:'Spamming'},now), null);
+  assert.equal(findPendingAutoRecord([{...record,confirmedAt:record.time}], {reason:'Spamming'},now), null);
+  assert.equal(findPendingAutoRecord([record], {reason:'Other'},now), null);
 });

@@ -28,8 +28,8 @@ The Rust server must have WebRCON enabled (normally `rcon.web 1`) and its RCON p
 
 When the bot jails a player, **two separate alerts** are generated:
 
-- **Owner logs** (Discord channel [1558850603533213867](https://discord.com/channels/1540790437508546700/1558850603533213867)): player, Steam ID/profile, timestamp, sentence, reason, judge when known, offence count if applicable.
-- **VIP** (Discord channel [1558442485364293682](https://discord.com/channels/1540790437508546700/1558442485364293682)): player, Steam ID/profile, timestamp, event type and sentence if provided. No reason, staff identity or offence detail is included.
+- **Owner logs** (Discord channel [1558850603533213867](https://discord.com/channels/1540790437508546700/1558850603533213867)): player, Steam ID/profile, UTC timestamp, reason, offence count if applicable.
+- **VIP** (Discord channel [1558442485364293682](https://discord.com/channels/1540790437508546700/1558442485364293682)): player, Steam ID/profile, UTC timestamp **only**. No reason or offence detail is included.
 
 You can configure delivery in Railway in **one** of two ways:
 
@@ -40,17 +40,19 @@ You can configure delivery in Railway in **one** of two ways:
 
 Both channels receive alerts for automatic prison events and, once the updated Rust plugin is installed, manual UI prison events. The VIP channel is a redacted notification feed, not a list of VIP players. The updated Prison plugin displays the reason in public Rust chat, but not in VIP Discord. Its releases are also branded **5Heads Arena**. Other independent prison plugins may produce their own notices. Stored prison history retains the reason for moderator review.
 
-## Compact prison embeds and release events (v3.4.7)
+## Current Arena deployment: compact prison Discord logs
 
-The owner and VIP webhooks keep their existing destinations. Jail messages use amber (manual) and red (automatic); confirmed releases use green. Owner logs include reason, staff attribution when supplied, and offence count when known. VIP logs omit those private details. Discord timestamps replace the redundant UTC text field. Steam IDs link to the player profile.
+The Railway bot formats confirmed jails and releases as colour-coded 5Heads Arena embeds. Existing owner and VIP webhook destinations are unchanged. Private reasons, offence counts and staff identities are omitted from VIP. Automatic jail notifications wait for the Rust server to emit a confirmed jail event rather than reporting a mere RCON request as a completed jail.
 
-Railway can still consume older jail events. Releases use a separate [5HEADS_PRISON_RELEASE] marker so an older Railway deployment will not confuse them with a jail. Deploy Railway first, then update the Rust plugin. To receive actual manual release and sentence-completed events, install the matching v3.4.7 Prison.cs on the Rust server and reload it. No sentence rules or timer lengths are changed. Offline queued jails from older stored data do not have a recorded judge; no judge name is invented.
+The live Carbon server runs a much newer customized Prison plugin than the historical source in this repository. Use the separately supplied **v3.7.18** update based on the live v3.7.17 file; **do not install the older repository plugin over it**. Deploy Railway first, then upload the Carbon plugin and reload it. Release events use the separate `[5HEADS_PRISON_RELEASE]` marker, protecting compatibility with older Railway parsers. The upgraded plugin uses Railway for confirmed jail/release messages and retains its existing direct queued, bus and test webhooks.
 
-## Prison UI plugin (manual and automatic jail events)
+Use the existing authorized in-game `!testprisonlogs` command to test both Railway destinations without jailing anyone.
 
-The actual custom **Prison v3.4.0** Rust plugin has been patched as **Prison v3.4.7** in [`server-plugin/Prison.cs`](server-plugin/Prison.cs). **Install this file on your Rust game server** as `oxide/plugins/Prison.cs` or the equivalent Carbon plugin path, replacing the previous Prison plugin. Reload with `oxide.reload Prison` in the Rust server console. Deploying the Railway Node service does **not** install Rust plugins.
+## Historical Prison UI plugin (manual and automatic jail events)
 
-The patched `JailPlayer()` function broadcasts a screenshot-style prison message and emits a `[5HEADS_PRISON]` JSON message to the Rust server console for every successful jail (admin UI, `/prison`, `prison` console command, offline pending jail on connection, and `ApiJailPlayer`), including Steam ID, original username, actual prison reason and sentence duration. Successful release events are emitted too. The Railway bot consumes this event via WebRCON and sends separate messages:
+The actual custom **Prison v3.4.0** Rust plugin has been patched as **Prison v3.4.6** in [`server-plugin/Prison.cs`](server-plugin/Prison.cs). **Install this file on your Rust game server** as `oxide/plugins/Prison.cs` or the equivalent Carbon plugin path, replacing the previous Prison plugin. Reload with `oxide.reload Prison` in the Rust server console. Deploying the Railway Node service does **not** install Rust plugins.
+
+The patched `JailPlayer()` function broadcasts a screenshot-style prison message and emits a `[5HEADS_PRISON]` JSON message to the Rust server console for every successful jail (admin UI, `/prison`, `prison` console command, offline pending jail on connection, and `ApiJailPlayer`), including Steam ID, original username, actual prison reason and sentence duration. The Railway bot consumes this event via WebRCON and sends separate messages:
 - **Owner logs**: includes reason.
 - **VIP**: shows who and when, **hides the reason**.
 

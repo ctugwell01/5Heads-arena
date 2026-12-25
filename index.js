@@ -1,7 +1,7 @@
 const WebSocket = require('ws');
 const fs = require('fs');
 const http = require('http');
-const { buildPrisonEmbeds, buildReleaseEmbeds } = require('./prison-logs');
+const { buildPrisonEmbeds, buildReleaseEmbeds, findPendingAutoRecord } = require('./prison-logs');
 const { parseManualPrisonEvent } = require('./manual-prison-events');
 const { recordVoiceRequest, confirmVoiceRequest, discordMessageUrl } = require('./voice-prison-report');
 const { createAiManagerApi } = require('./ai-manager-api');
@@ -1977,8 +1977,18 @@ async function manualPrisonPlayer(event) {
     recentlyLoggedPrison(event.userId);
     savePrisonHistory();
     console.log('[PRISON EVENT] Voice request confirmed by server for '+event.userId);
-    const url=await sendDiscordAlert(event.username,event.userId,event.reason,null,voiceRecord.confirmedAt,event.durationSeconds,{automatic:true});
+    const url=await sendDiscordAlert(event.username,event.userId,event.reason,null,voiceRecord.confirmedAt,event.durationSeconds,{automatic:true,judge:event.judge || 'Auto Moderator'});
     if(url){voiceRecord.ownerLogUrl=url;savePrisonHistory();}
+    return;
+  }
+  const autoRecord = findPendingAutoRecord(prisonHistory[event.userId],event);
+  if (autoRecord) {
+    recentlyLoggedPrison(event.userId);
+    autoRecord.confirmedAt = new Date().toISOString();
+    if (Number.isSafeInteger(event.durationSeconds)) autoRecord.durationSeconds = event.durationSeconds;
+    savePrisonHistory();
+    const url=await sendDiscordAlert(event.username,event.userId,event.reason,autoRecord.offence ?? null,autoRecord.confirmedAt,event.durationSeconds,{automatic:true,judge:'Auto Moderator'});
+    if(url){autoRecord.ownerLogUrl=url;savePrisonHistory();}
     return;
   }
   if (recentlyLoggedPrison(event.userId)) {
@@ -2029,10 +2039,15 @@ function requestVoicePrison(userId, username, transcript) {
   return sent;
 }
 
+function recordAutoPrisonRequest(record, offence, command) {
+  record.offence = offence;
+  record.requestStatus = sendRcon(command) ? 'sent' : 'not_sent';
+  try { savePrisonHistory(); } catch (_) { console.warn('[PRISON EVENT] Request metadata persistence failed'); }
+}
+
 async function prisonPlayer(userId, username, reason, voiceTranscript) {
   if (prisoned.has(userId)) return;
   prisoned.add(userId);
-  recentlyLoggedPrison(userId);
   const evidence=snapshotModerationEvidence(userId,'automated');
   if(voiceTranscript){evidence.messages.push({at:new Date().toISOString(),player:safeStaffText(username,60),steamId:String(userId),text:safeStaffText(voiceTranscript,300),channel:'voice transcript (unverified)',phase:'before_or_trigger'});}
   delete messageHistory[userId];
@@ -2049,8 +2064,7 @@ async function prisonPlayer(userId, username, reason, voiceTranscript) {
     spamOffences[userId] = (spamOffences[userId] || 0) + 1;
     saveOffences();
     if (minutes !== null) {
-      await sendDiscordAlert(username, userId, 'Spamming', spamOffences[userId], imprisonedAt, minutes === null ? 0 : minutes * 60, {automatic:true});
-      sendRcon('prison ' + userId + ' Spamming --duration-minutes=' + minutes);
+      recordAutoPrisonRequest(prisonRecord, spamOffences[userId], 'prison ' + userId + ' Spamming --duration-minutes=' + minutes);
       setTimeout(function() {
         sendRcon('unjail ' + userId + ' --sentence-completed');
         prisoned.delete(userId);
@@ -2058,15 +2072,13 @@ async function prisonPlayer(userId, username, reason, voiceTranscript) {
         setTimeout(function() { releaseCooldowns.delete(userId); }, 60000);
       }, minutes * 60 * 1000);
     } else {
-      await sendDiscordAlert(username, userId, 'Spamming', spamOffences[userId], imprisonedAt, minutes === null ? 0 : minutes * 60, {automatic:true});
-      sendRcon('prison ' + userId + ' Spamming');
+      recordAutoPrisonRequest(prisonRecord, spamOffences[userId], 'prison ' + userId + ' Spamming');
     }
   } else if (reason === 'HateSpeech') {
     const minutes = getSlurMinutes(userId);
     spamOffences[userId + '_slur'] = (spamOffences[userId + '_slur'] || 0) + 1;
     saveOffences();
-    await sendDiscordAlert(username, userId, 'HateSpeech', spamOffences[userId + '_slur'], imprisonedAt, minutes * 60, {automatic:true});
-    sendRcon('prison ' + userId + ' HateSpeech --duration-minutes=' + minutes);
+    recordAutoPrisonRequest(prisonRecord, spamOffences[userId + '_slur'], 'prison ' + userId + ' HateSpeech --duration-minutes=' + minutes);
     setTimeout(function() {
       sendRcon('unjail ' + userId + ' --sentence-completed');
       prisoned.delete(userId);
@@ -2074,8 +2086,7 @@ async function prisonPlayer(userId, username, reason, voiceTranscript) {
       setTimeout(function() { releaseCooldowns.delete(userId); }, 60000);
     }, minutes * 60 * 1000);
   } else {
-    await sendDiscordAlert(username, userId, reason, null, imprisonedAt, 0, {automatic:true});
-    sendRcon('prison ' + userId + ' ' + reason);
+    recordAutoPrisonRequest(prisonRecord, null, 'prison ' + userId + ' ' + reason);
     setTimeout(function() { prisoned.delete(userId); }, 30000);
   }
 }
@@ -2767,4 +2778,5 @@ startArenaAnnouncements();
 setInterval(function() { void processTriageQueue(); }, 5000);
 setInterval(async function() { await sendTriageDigest(); await sendTriageDigest(false,true); }, 60000);
 setTimeout(function() { void testFeedbackDestination(); }, 3000);
+
 
