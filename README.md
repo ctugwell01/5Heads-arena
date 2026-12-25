@@ -40,7 +40,15 @@ You can configure delivery in Railway in **one** of two ways:
 
 Both channels receive alerts for automatic prison events and, once the updated Rust plugin is installed, manual UI prison events. The VIP channel is a redacted notification feed, not a list of VIP players. The updated Prison plugin displays the reason in public Rust chat, but not in VIP Discord. Its releases are also branded **5Heads Arena**. Other independent prison plugins may produce their own notices. Stored prison history retains the reason for moderator review.
 
-## Prison UI plugin (manual and automatic jail events)
+## Current Arena deployment: compact prison Discord logs
+
+The Railway bot formats confirmed jails and releases as colour-coded 5Heads Arena embeds. Existing owner and VIP webhook destinations are unchanged. Private reasons, offence counts and staff identities are omitted from VIP. Automatic jail notifications wait for the Rust server to emit a confirmed jail event rather than reporting a mere RCON request as a completed jail.
+
+The live Carbon server runs a much newer customized Prison plugin than the historical source in this repository. Use the separately supplied **v3.7.18** update based on the live v3.7.17 file; **do not install the older repository plugin over it**. Deploy Railway first, then upload the Carbon plugin and reload it. Release events use the separate `[5HEADS_PRISON_RELEASE]` marker, protecting compatibility with older Railway parsers. The upgraded plugin uses Railway for confirmed jail/release messages and retains its existing direct queued, bus and test webhooks.
+
+Use the existing authorized in-game `!testprisonlogs` command to test both Railway destinations without jailing anyone.
+
+## Historical Prison UI plugin (manual and automatic jail events)
 
 The actual custom **Prison v3.4.0** Rust plugin has been patched as **Prison v3.4.6** in [`server-plugin/Prison.cs`](server-plugin/Prison.cs). **Install this file on your Rust game server** as `oxide/plugins/Prison.cs` or the equivalent Carbon plugin path, replacing the previous Prison plugin. Reload with `oxide.reload Prison` in the Rust server console. Deploying the Railway Node service does **not** install Rust plugins.
 

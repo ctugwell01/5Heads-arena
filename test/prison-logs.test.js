@@ -21,7 +21,7 @@ test('VIP notification never contains a custom prison reason', function() {
   const messages = buildPrisonEmbeds('VIPPlayer', '76561199205214362', secret, null);
   assert.equal(JSON.stringify(messages.vip).includes(secret), false);
   assert.equal(JSON.stringify(messages.owner).includes(secret), true);
-  assert.match(JSON.stringify(messages.owner), /N\/A/);
+  assert.equal(messages.owner.fields.some(field => field.name === 'Offence'), false);
 });
 
 test('Player names are sanitized and empty offence counts stay accurate', function() {
@@ -41,6 +41,41 @@ test('Both Discord feeds show the actual sentence duration', function() {
 
 test('Permanent punishments show the sentence without leaking a reason', function() {
   const embeds = buildPrisonEmbeds('Player', '76561199205214362', 'SomeSecretOffence', null, undefined, 0);
-  assert.equal(embeds.vip.fields.find(field => field.name === 'Sentence').value, 'Permanent');
+  assert.equal(embeds.vip.fields.find(field => field.name === 'Sentence').value, 'Life Without Parole');
   assert.equal(JSON.stringify(embeds.vip).includes('SomeSecretOffence'), false);
+});
+
+test('automatic and manual jail embeds distinguish type without leaking staff details', () => {
+  const automatic = buildPrisonEmbeds('Player', '76561199205214362', 'PrivateReason', 1, undefined, 300, {automatic:true});
+  const manual = buildPrisonEmbeds('Player', '76561199205214362', 'PrivateReason', null, undefined, 300, {judge:'PrivateAdmin'});
+  assert.equal(automatic.owner.title, '🔒 Auto-Lockup');
+  assert.equal(manual.owner.title, '🔒 Player Locked Up');
+  assert.match(JSON.stringify(manual.owner), /PrivateAdmin/);
+  assert.doesNotMatch(JSON.stringify(manual.vip), /PrivateAdmin|PrivateReason/);
+  assert.equal(manual.owner.footer.text, '5Heads Arena | Prison System');
+});
+
+test('confirmed release events and sentence completions get green embeds', () => {
+  const { buildReleaseEmbeds } = require('../prison-logs');
+  const event = {type:'release',username:'Player',userId:'76561199205214362',judge:'PrivateAdmin',durationSeconds:300};
+  const manual = buildReleaseEmbeds(event);
+  const auto = buildReleaseEmbeds({...event,type:'sentence_completed'});
+  assert.equal(manual.owner.title, '🔓 Player Released');
+  assert.equal(auto.owner.title, '🔓 Sentence Completed');
+  assert.equal(manual.vip.color, 0x2ECC71);
+  assert.doesNotMatch(JSON.stringify(manual.vip), /PrivateAdmin/);
+  assert.match(JSON.stringify(manual.owner), /PrivateAdmin/);
+  assert.match(JSON.stringify(auto.owner), /Prison System/);
+});
+
+
+test('only matching sent automatic requests get confirmed by the server', () => {
+  const { findPendingAutoRecord } = require('../prison-logs');
+  const now = Date.now();
+  const record = {source:'automated',requestStatus:'sent',reason:'Spamming',time:new Date(now-1000).toISOString()};
+  assert.equal(findPendingAutoRecord([record], {reason:'Spamming',judge:'Server Console / Railway Bot'},now), record);
+  assert.equal(findPendingAutoRecord([record], {reason:'Spamming',judge:'Manual staff'},now), null);
+  assert.equal(findPendingAutoRecord([{...record,requestStatus:'not_sent'}], {reason:'Spamming'},now), null);
+  assert.equal(findPendingAutoRecord([{...record,confirmedAt:record.time}], {reason:'Spamming'},now), null);
+  assert.equal(findPendingAutoRecord([record], {reason:'Other'},now), null);
 });
