@@ -17,7 +17,16 @@ function parseManualPrisonEvent(line) {
   const username = String(parsed.username || '').replace(/[\r\n]/g, ' ').trim().slice(0, 128) || 'Unknown';
   const reason = String(parsed.reason || '').replace(/[\r\n]/g, ' ').trim().slice(0, 256)
     || 'Not supplied by admin UI';
+  // Old plugin events omitted type; retain compatibility with deployed versions.
+  const type = parsed.type;
+  if (type !== undefined && !['jail', 'release', 'sentence_completed'].includes(type)) return null;
   const event = { userId: steamId, username, reason };
+  if (type !== undefined) event.type = type;
+  if (typeof parsed.automatic === 'boolean') event.automatic = parsed.automatic;
+  if (typeof parsed.judge === 'string') {
+    const judge = parsed.judge.replace(/[\r\n]/g, ' ').trim().slice(0, 128);
+    if (judge) event.judge = judge;
+  }
   // An absent field means the emitting plugin did not provide a duration.
   if (Number.isSafeInteger(parsed.durationSeconds) && parsed.durationSeconds >= 0 &&
       parsed.durationSeconds <= 525600 * 60) {

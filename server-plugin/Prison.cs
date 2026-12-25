@@ -9,7 +9,7 @@ using System.Linq;
 
 namespace Oxide.Plugins
 {
-    [Info("Prison", "5HeadNN", "3.4.6")]
+    [Info("Prison", "5HeadNN", "3.4.7")]
     [Description("Prison system with detailed in-game admin UI — /prison to open")]
     public class Prison : RustPlugin
     {
@@ -579,7 +579,7 @@ namespace Oxide.Plugins
             if (args.Length > 2) { admin.ChatMessage("Usage: /prison  OR  /prison <player|steamid> [reason]"); return; }
             string reason = args.Length == 2 ? args[1] : "Unlucky Shitter";
             BasePlayer target = FindPlayer(args[0]);
-            if (target != null) { JailPlayer(target, reason); return; }
+            if (target != null) { JailPlayer(target, reason, judge: admin.displayName); return; }
             if (ulong.TryParse(args[0], out ulong offlineId))
             {
                 if (jailedPlayers.ContainsKey(offlineId))  { admin.ChatMessage("Already jailed."); return; }
@@ -621,7 +621,7 @@ namespace Oxide.Plugins
                     Puts($"[Prison] Duplicate RCON jail ignored for {target.displayName} ({target.userID}); existing sentence remains unchanged.");
                     return;
                 }
-                JailPlayer(target, reason, overrideSeconds);
+                JailPlayer(target, reason, overrideSeconds, judge: arg.Player()?.displayName ?? "Server console");
                 return;
             }
             if (ulong.TryParse((string)arg.Args[0], out ulong offlineId))
@@ -638,15 +638,20 @@ namespace Oxide.Plugins
             if (arg.Args == null || arg.Args.Length < 1) return;
             if (!ulong.TryParse((string)arg.Args[0], out ulong targetId)) return;
             BasePlayer target = BasePlayer.FindByID(targetId) ?? BasePlayer.FindSleeping(targetId);
-            if (target != null) { UnjailPlayer(target); return; }
+            bool completed = arg.Args.Length > 1 && string.Equals(arg.Args[1], "--sentence-completed", System.StringComparison.Ordinal);
+            string judge = arg.Player()?.displayName ?? "Server console";
+            if (target != null) { UnjailPlayer(target, completed, judge); return; }
             if (jailedPlayers.ContainsKey(targetId))
             {
+                string name = GetDisplayName(targetId);
+                long? sentence = jailDurations.TryGetValue(targetId, out long previousDuration) ? (long?)previousDuration : null;
                 UnmutePlayer(targetId);
                 jailedPlayers.Remove(targetId); jailedUIDs.Remove(targetId); playerCells.Remove(targetId);
                 jailReasons.Remove(targetId); jailStartTimes.Remove(targetId); pendingJails.Remove(targetId);
                 jailDurations.Remove(targetId);
                 SaveData(); SavePendingData(); SaveReasonsData(); SaveTimesData(); SaveDurationsData();
                 StopPositionTimerIfEmpty();
+                ReportPrisonToArenaBot(targetId.ToString(), name, completed ? "sentence_completed" : "release", null, sentence, judge);
             }
         }
 
@@ -659,7 +664,7 @@ namespace Oxide.Plugins
             { pendingJails.Remove(offlineId); SavePendingData(); admin.ChatMessage($"<color=#00ff00>Pending jail for {offlineId} cancelled.</color>"); return; }
             BasePlayer target = FindPlayer(args[0]);
             if (target == null) { admin.ChatMessage("Player not found."); return; }
-            UnjailPlayer(target);
+            UnjailPlayer(target, judge: admin.displayName);
         }
 
         // open to everyone (no permission check) — lets a jailed player check their own time
@@ -702,12 +707,12 @@ namespace Oxide.Plugins
             }
 
             Puts($"[Prison] ApiJailPlayer: jailing {player.displayName} ({player.userID}), reason={reason}, connected={player.IsConnected}, sleeping={player.IsSleeping()}");
-            JailPlayer(player, reason);
+            JailPlayer(player, reason, judge: "Server plugin", automatic: true);
         }
 
         // jail / unjail logic
 
-        private void JailPlayer(BasePlayer player, string reason = "Unlucky Shitter", long? overrideSeconds = null)
+        private void JailPlayer(BasePlayer player, string reason = "Unlucky Shitter", long? overrideSeconds = null, string judge = null, bool automatic = false)
         {
             if (player == null) return;
             if (!originalNames.ContainsKey(player.userID))
@@ -761,14 +766,15 @@ namespace Oxide.Plugins
             long sentence = jailDurations[player.userID];
             string lengthText = sentence <= 0 ? "permanently" : "for " + FormatAnnouncementDuration(sentence);
             Server.Broadcast($"<color=#16c36a>[5Heads Arena]</color> <color=#ffcd36>{cleanName}({player.userID})</color> locked up {lengthText} - <color=#ffcd36>Reason: {cleanReason}</color>");
-            ReportPrisonToArenaBot(player, displayName, reason);
+            ReportPrisonToArenaBot(player.UserIDString, displayName, "jail", reason, sentence, judge, automatic);
         }
 
-        private void UnjailPlayer(BasePlayer player, bool sentenceCompleted = false)
+        private void UnjailPlayer(BasePlayer player, bool sentenceCompleted = false, string judge = null)
         {
             if (!jailedPlayers.TryGetValue(player.userID, out Vector3 releasePos))
             { player.ChatMessage("Player is not jailed."); return; }
             string name = GetDisplayName(player.userID);
+            long? sentence = jailDurations.TryGetValue(player.userID, out long previousDuration) ? (long?)previousDuration : null;
             jailedPlayers.Remove(player.userID);  jailedUIDs.Remove(player.userID);
             playerCells.Remove(player.userID);    jailReasons.Remove(player.userID);
             jailStartTimes.Remove(player.userID); teleporting.Remove(player.userID);
@@ -794,6 +800,7 @@ namespace Oxide.Plugins
             if (wasInGamemode && TryGetCoreLobbySpawn(out Vector3 lobbySpawn)) destination = lobbySpawn;
             NextTick(() => { if (player == null || !player.IsConnected) return; player.Teleport(destination); player.ChatMessage("<color=#00ff00>You are free.</color>"); });
             StopPositionTimerIfEmpty();
+            ReportPrisonToArenaBot(player.UserIDString, name, sentenceCompleted ? "sentence_completed" : "release", null, sentence, judge);
         }
 
         // player events
@@ -888,7 +895,7 @@ namespace Oxide.Plugins
             if (!ulong.TryParse((string)arg.Args[0], out ulong targetId)) return;
             string reason = string.Join(" ", arg.Args.Skip(1).Select(a => (string)a));
             BasePlayer target = BasePlayer.FindByID(targetId);
-            if (target != null && !IsJailed(target)) JailPlayer(target, reason);
+            if (target != null && !IsJailed(target)) JailPlayer(target, reason, judge: admin.displayName);
             CuiHelper.DestroyUi(admin, UIReasonLayer);
             OpenPrisonUI(admin, 0, 0);
         }
@@ -908,16 +915,18 @@ namespace Oxide.Plugins
             if (arg.Args == null || arg.Args.Length < 1) return;
             if (!ulong.TryParse((string)arg.Args[0], out ulong targetId)) return;
             BasePlayer target = BasePlayer.FindByID(targetId) ?? BasePlayer.FindSleeping(targetId);
-            if (target != null) { UnjailPlayer(target); }
+            if (target != null) { UnjailPlayer(target, judge: admin.displayName); }
             else if (jailedPlayers.ContainsKey(targetId))
             {
                 string name = GetDisplayName(targetId);
+                long? sentence = jailDurations.TryGetValue(targetId, out long previousDuration) ? (long?)previousDuration : null;
                 UnmutePlayer(targetId);
                 jailedPlayers.Remove(targetId); jailedUIDs.Remove(targetId); playerCells.Remove(targetId);
                 jailReasons.Remove(targetId); jailStartTimes.Remove(targetId); jailDurations.Remove(targetId);
                 SaveData(); SaveReasonsData(); SaveTimesData(); SaveDurationsData();
                 StopPositionTimerIfEmpty();
                 AddEvent($"{name} released (offline)", "0.22 0.55 0.14 1");
+                ReportPrisonToArenaBot(targetId.ToString(), name, "release", null, sentence, admin.displayName);
             }
             OpenPrisonUI(admin, 0, 0);
         }
@@ -2133,19 +2142,22 @@ namespace Oxide.Plugins
         // prison event delivery
         // This plugin is the source of truth for UI, chat, console and API jails.
         // Railway's Arena bot already holds separate owner/VIP Discord webhooks.
-        // Emit one structured server-console event after JailPlayer succeeds;
+        // Emit structured server-console events after a jail or release succeeds;
         // its WebRCON listener posts two independent embeds with the right privacy.
         // No webhook secrets are stored in the Rust server plugin.
-        private void ReportPrisonToArenaBot(BasePlayer player, string originalName, string reason)
+        private void ReportPrisonToArenaBot(string steamId, string originalName, string type, string reason, long? sentence, string judge = null, bool automatic = false)
         {
             try
             {
                 string json = JsonConvert.SerializeObject(new
                 {
-                    steamId = player.UserIDString,
+                    steamId,
                     username = originalName,
-                    reason = string.IsNullOrWhiteSpace(reason) ? "Not supplied by admin UI" : reason,
-                    durationSeconds = jailDurations.TryGetValue(player.userID, out long seconds) ? seconds : 0L
+                    type,
+                    reason,
+                    durationSeconds = sentence,
+                    judge,
+                    automatic
                 });
                 Puts("[5HEADS_PRISON] " + json);
             }

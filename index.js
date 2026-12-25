@@ -1,7 +1,7 @@
 const WebSocket = require('ws');
 const fs = require('fs');
 const http = require('http');
-const { buildPrisonEmbeds } = require('./prison-logs');
+const { buildPrisonEmbeds, buildReleaseEmbeds } = require('./prison-logs');
 const { parseManualPrisonEvent } = require('./manual-prison-events');
 const { recordVoiceRequest, confirmVoiceRequest, discordMessageUrl } = require('./voice-prison-report');
 const { createAiManagerApi } = require('./ai-manager-api');
@@ -1950,14 +1950,23 @@ async function postPrisonLog(label, webhook, channelId, embed, captureLink=false
   }
 }
 
-async function sendDiscordAlert(username, userId, reason, offence, time, durationSeconds) {
-  const embeds = buildPrisonEmbeds(username, userId, reason, offence, time, durationSeconds);
+async function sendDiscordAlert(username, userId, reason, offence, time, durationSeconds, meta) {
+  const embeds = buildPrisonEmbeds(username, userId, reason, offence, time, durationSeconds, meta);
   // Send separate payloads: only the owner channel ever receives the reason.
   const [ownerResult]=await Promise.all([
     postPrisonLog('OWNER', DISCORD_OWNER_LOG_WEBHOOK, DISCORD_OWNER_CHANNEL_ID, embeds.owner, true),
     postPrisonLog('VIP', DISCORD_VIP_LOG_WEBHOOK, DISCORD_VIP_CHANNEL_ID, embeds.vip)
   ]);
   return typeof ownerResult==='string'?ownerResult:'';
+}
+
+// Release events come only from the Rust plugin after an actual release.
+async function sendPrisonRelease(event) {
+  const embeds = buildReleaseEmbeds(event);
+  await Promise.all([
+    postPrisonLog('OWNER', DISCORD_OWNER_LOG_WEBHOOK, DISCORD_OWNER_CHANNEL_ID, embeds.owner),
+    postPrisonLog('VIP', DISCORD_VIP_LOG_WEBHOOK, DISCORD_VIP_CHANNEL_ID, embeds.vip)
+  ]);
 }
 
 // Called when a Rust-side jail/prison UI plugin explicitly reports a completed
@@ -1968,7 +1977,7 @@ async function manualPrisonPlayer(event) {
     recentlyLoggedPrison(event.userId);
     savePrisonHistory();
     console.log('[PRISON EVENT] Voice request confirmed by server for '+event.userId);
-    const url=await sendDiscordAlert(event.username,event.userId,event.reason,null,voiceRecord.confirmedAt,event.durationSeconds);
+    const url=await sendDiscordAlert(event.username,event.userId,event.reason,null,voiceRecord.confirmedAt,event.durationSeconds,{automatic:true});
     if(url){voiceRecord.ownerLogUrl=url;savePrisonHistory();}
     return;
   }
@@ -1984,7 +1993,7 @@ async function manualPrisonPlayer(event) {
   trackModerationFollowups(manualRecord);
   savePrisonHistory();
   console.log('[PRISON EVENT] UI event received for ' + event.userId);
-  const ownerLogUrl=await sendDiscordAlert(event.username, event.userId, event.reason, null, imprisonedAt, event.durationSeconds);
+  const ownerLogUrl=await sendDiscordAlert(event.username, event.userId, event.reason, null, imprisonedAt, event.durationSeconds, {automatic:event.automatic === true || event.reason.toLowerCase() === 'voice chat slur detected', judge:event.judge});
   if(ownerLogUrl){manualRecord.ownerLogUrl=ownerLogUrl;savePrisonHistory();}
 }
 
@@ -2040,32 +2049,32 @@ async function prisonPlayer(userId, username, reason, voiceTranscript) {
     spamOffences[userId] = (spamOffences[userId] || 0) + 1;
     saveOffences();
     if (minutes !== null) {
-      await sendDiscordAlert(username, userId, 'Spamming', spamOffences[userId], imprisonedAt, minutes === null ? 0 : minutes * 60);
+      await sendDiscordAlert(username, userId, 'Spamming', spamOffences[userId], imprisonedAt, minutes === null ? 0 : minutes * 60, {automatic:true});
       sendRcon('prison ' + userId + ' Spamming --duration-minutes=' + minutes);
       setTimeout(function() {
-        sendRcon('unjail ' + userId);
+        sendRcon('unjail ' + userId + ' --sentence-completed');
         prisoned.delete(userId);
         releaseCooldowns.add(userId);
         setTimeout(function() { releaseCooldowns.delete(userId); }, 60000);
       }, minutes * 60 * 1000);
     } else {
-      await sendDiscordAlert(username, userId, 'Spamming', spamOffences[userId], imprisonedAt, minutes === null ? 0 : minutes * 60);
+      await sendDiscordAlert(username, userId, 'Spamming', spamOffences[userId], imprisonedAt, minutes === null ? 0 : minutes * 60, {automatic:true});
       sendRcon('prison ' + userId + ' Spamming');
     }
   } else if (reason === 'HateSpeech') {
     const minutes = getSlurMinutes(userId);
     spamOffences[userId + '_slur'] = (spamOffences[userId + '_slur'] || 0) + 1;
     saveOffences();
-    await sendDiscordAlert(username, userId, 'HateSpeech', spamOffences[userId + '_slur'], imprisonedAt, minutes * 60);
+    await sendDiscordAlert(username, userId, 'HateSpeech', spamOffences[userId + '_slur'], imprisonedAt, minutes * 60, {automatic:true});
     sendRcon('prison ' + userId + ' HateSpeech --duration-minutes=' + minutes);
     setTimeout(function() {
-      sendRcon('unjail ' + userId);
+      sendRcon('unjail ' + userId + ' --sentence-completed');
       prisoned.delete(userId);
       releaseCooldowns.add(userId);
       setTimeout(function() { releaseCooldowns.delete(userId); }, 60000);
     }, minutes * 60 * 1000);
   } else {
-    await sendDiscordAlert(username, userId, reason, null, imprisonedAt, 0);
+    await sendDiscordAlert(username, userId, reason, null, imprisonedAt, 0, {automatic:true});
     sendRcon('prison ' + userId + ' ' + reason);
     setTimeout(function() { prisoned.delete(userId); }, 30000);
   }
@@ -2124,7 +2133,8 @@ function connect() {
       if (msg.Type === 'Generic') {
         const manualEvent = parseManualPrisonEvent(msg.Message);
         if (manualEvent) {
-          await manualPrisonPlayer(manualEvent);
+          if (manualEvent.type === 'release' || manualEvent.type === 'sentence_completed') await sendPrisonRelease(manualEvent);
+          else await manualPrisonPlayer(manualEvent);
           return;
         }
       }
