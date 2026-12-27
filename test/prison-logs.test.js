@@ -79,3 +79,11 @@ test('only matching sent automatic requests get confirmed by the server', () => 
   assert.equal(findPendingAutoRecord([{...record,confirmedAt:record.time}], {reason:'Spamming'},now), null);
   assert.equal(findPendingAutoRecord([record], {reason:'Other'},now), null);
 });
+
+test('legacy voice slur reason gets a neutral toxicity label without changing the input', () => {
+  const reason = 'Voice chat slur detected';
+  const embeds = buildPrisonEmbeds('Test', '76561190000000001', reason, 1, undefined, 120, {automatic:true});
+  assert.equal(embeds.owner.fields.find(f=>f.name==='Reason').value, 'Voice Chat Toxicity');
+  assert.equal(embeds.owner.fields.find(f=>f.name==='Sentence').value, '2 minutes');
+  assert.doesNotMatch(JSON.stringify(embeds.vip), /Toxicity|slur detected/i);
+});

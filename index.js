@@ -2039,7 +2039,7 @@ function requestVoicePrison(userId, username, transcript) {
   // Preserve existing Rust escalation and execution; a sent request is NOT a confirmed jail.
   if(!/^7656119\d{10}$/.test(String(userId)))return false;
   const sent=sendRcon('prison ' + userId + ' Voice chat slur detected');
-  reportVoiceEvidence(userId,username,transcript,'Voice Slur Detected');
+  reportVoiceEvidence(userId,username,transcript,'Voice Chat Toxicity');
   try{
     const entry=recordVoiceRequest(prisonHistory,{steamId:String(userId),username:safeStaffText(username,80),transcript:safeStaffText(transcript,300),sent,evidence:snapshotModerationEvidence(userId,'voice-request')});
     if(entry){if(entry.created)trackModerationFollowups(entry.record);savePrisonHistory();}

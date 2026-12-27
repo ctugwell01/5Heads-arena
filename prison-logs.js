@@ -22,6 +22,12 @@ function formatPrisonDuration(seconds) {
 
 const FOOTER = { text: '5Heads Arena | Prison System' };
 
+// The server's legacy reason is used for escalation. Only the display label changes.
+function displayPrisonReason(reason) {
+  const raw = String(reason || 'Unknown');
+  return raw.trim().toLowerCase() === 'voice chat slur detected' ? 'Voice Chat Toxicity' : raw;
+}
+
 // Separate payloads are an intentional privacy boundary. Only owner receives
 // the reason, offence number and staff identity.
 function playerFields(username, userId, durationSeconds) {
@@ -49,7 +55,7 @@ function buildPrisonEmbeds(username, userId, reason, offence, time, durationSeco
     ...common,
     fields: [
       ...common.fields,
-      { name: 'Reason', value: String(reason || 'Unknown').slice(0, 1024), inline: false },
+      { name: 'Reason', value: displayPrisonReason(reason).slice(0, 1024), inline: false },
       { name: 'Judge', value: String(meta.judge || (auto ? 'Auto Moderator' : 'Not reported')).slice(0, 256), inline: true },
       ...(offence == null ? [] : [{ name: 'Offence', value: '#' + offence, inline: true }])
     ]
