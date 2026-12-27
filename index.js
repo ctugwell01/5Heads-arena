@@ -5,6 +5,7 @@ const { buildPrisonEmbeds, buildReleaseEmbeds, findPendingAutoRecord } = require
 const { parseManualPrisonEvent } = require('./manual-prison-events');
 const { recordVoiceRequest, confirmVoiceRequest, discordMessageUrl } = require('./voice-prison-report');
 const { createAiManagerApi } = require('./ai-manager-api');
+const { parseVoiceTranscript, voiceEvidenceCommand } = require('./voice-transcript');
 
 const RCON_HOST = process.env.RCON_HOST;
 const RCON_PORT = process.env.RCON_PORT || '28152';
@@ -2035,11 +2036,16 @@ async function sendPrisonTestLogs() {
   console.log('[DISCORD TEST] Owner=' + entries[0] + ', VIP=' + entries[1]);
 }
 
-function requestVoicePrison(userId, username, transcript) {
+function requestExactVoiceClip(userId, clipId) {
+  const command = voiceEvidenceCommand(userId,clipId);
+  if(command) sendRcon(command);
+}
+function requestVoicePrison(userId, username, transcript, clipId) {
   // Preserve existing Rust escalation and execution; a sent request is NOT a confirmed jail.
   if(!/^7656119\d{10}$/.test(String(userId)))return false;
   const sent=sendRcon('prison ' + userId + ' Voice chat slur detected');
   reportVoiceEvidence(userId,username,transcript,'Voice Chat Toxicity');
+  if(sent) requestExactVoiceClip(userId,clipId);
   try{
     const entry=recordVoiceRequest(prisonHistory,{steamId:String(userId),username:safeStaffText(username,80),transcript:safeStaffText(transcript,300),sent,evidence:snapshotModerationEvidence(userId,'voice-request')});
     if(entry){if(entry.created)trackModerationFollowups(entry.record);savePrisonHistory();}
@@ -2054,7 +2060,7 @@ function recordAutoPrisonRequest(record, offence, command) {
   try { savePrisonHistory(); } catch (_) { console.warn('[PRISON EVENT] Request metadata persistence failed'); }
 }
 
-async function prisonPlayer(userId, username, reason, voiceTranscript) {
+async function prisonPlayer(userId, username, reason, voiceTranscript, clipId) {
   if (prisoned.has(userId)) return;
   prisoned.add(userId);
   if (voiceTranscript) reportVoiceEvidence(userId,username,voiceTranscript,reason === 'Threats' ? 'Voice Threat Detected' : 'Voice Hate Speech Detected');
@@ -2099,6 +2105,7 @@ async function prisonPlayer(userId, username, reason, voiceTranscript) {
     recordAutoPrisonRequest(prisonRecord, null, 'prison ' + userId + ' ' + reason);
     setTimeout(function() { prisoned.delete(userId); }, 30000);
   }
+  if(voiceTranscript && prisonRecord.requestStatus === 'sent') requestExactVoiceClip(userId,clipId);
 }
 
 process.on('SIGTERM', function() {
@@ -2171,11 +2178,10 @@ function connect() {
       }
 
       if (msg.Type === 'Generic' && msg.Message && msg.Message.includes('[VOICETRANSCRIPT]')) {
-        const line = msg.Message.slice(msg.Message.indexOf('[VOICETRANSCRIPT] ') + 18).trim();
-        const parts = line.trim().split(/\s+/);
-        const voiceSteamId = parts[0];
-        const voiceUsername = parts[1];
-        const voiceText = parts.slice(2).join(' ').toLowerCase().trim();
+        const voiceEvent = parseVoiceTranscript(msg.Message);
+        if(!voiceEvent) return;
+        const {steamId:voiceSteamId,username:voiceUsername,clipId} = voiceEvent;
+        const voiceText = voiceEvent.transcript.toLowerCase().trim();
         // Feedback runs independently of voice moderation and never changes punishment decisions.
         enqueueVoiceComplaint(voiceSteamId,voiceUsername,voiceText);
         const skipWords = ['you', 'yeah', 'yes', 'no', 'ok', 'okay', 'hi', 'hey', 'uh', 'um', 'hmm', '...', '.', 'the', 'a'];
@@ -2185,14 +2191,14 @@ function connect() {
         console.log('[VOICE CHECK] text="' + voiceText + '" blocked=' + containsBlockedWord(voiceText) + ' prisoned=' + prisoned.has(voiceSteamId));
         if (prisoned.has(voiceSteamId)) return;
         if (containsBlockedWord(voiceText)) {
-          requestVoicePrison(voiceSteamId,voiceUsername,voiceText);
+          requestVoicePrison(voiceSteamId,voiceUsername,voiceText,clipId);
           return;
         }
 
         const voiceSlurPending = callAI('You are moderating a Rust game server voice chat. Speech-to-text software censors slurs by replacing them with similar sounding words. Does this transcript clearly contain hate speech, discriminatory abuse or a real-world threat? Speech-to-text frequently mistranscribes harmless similar-sounding words. Never infer a slur merely because a word sounds like one; when uncertain answer no. Consider full sentence context.' + getVoiceExamplePrompt() + ' Reply yes or no only. Message: "' + voiceText + '"', 5);
         const vThreat = await callAI("Rust game server voice chat moderation. Does this contain a REAL serious threat like telling someone to kill themselves or explicit violent threats toward a real person? Gaming callouts like run you over, shoot you, kill you in game are NOT threats. Answer yes or no only. Message: \"" + voiceText + "\"", 5);
         if (vThreat === 'yes') {
-          await prisonPlayer(voiceSteamId,voiceUsername,'Threats',voiceText);
+          await prisonPlayer(voiceSteamId,voiceUsername,'Threats',voiceText,clipId);
 
           return;
         }
@@ -2200,7 +2206,7 @@ function connect() {
         const vSlur = await voiceSlurPending;
         // Do not automatically train voice examples from uncertain AI responses.
         if (vSlur === 'yes') {
-          requestVoicePrison(voiceSteamId,voiceUsername,voiceText);
+          requestVoicePrison(voiceSteamId,voiceUsername,voiceText,clipId);
 
         }
         return;
