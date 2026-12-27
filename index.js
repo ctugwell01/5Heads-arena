@@ -13,6 +13,14 @@ const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK;
 const DISCORD_VOICE_WEBHOOK = process.env.DISCORD_VOICE_WEBHOOK;
 const DISCORD_RECORDINGS_WEBHOOK = process.env.DISCORD_RECORDINGS_WEBHOOK;
+const voiceEvidence = require('./voice-evidence').makeVoiceEvidenceReporter({
+  transcriptWebhook: DISCORD_VOICE_WEBHOOK === process.env.DISCORD_VIP_LOG_WEBHOOK ? null : DISCORD_VOICE_WEBHOOK,
+  recordingWebhook: DISCORD_RECORDINGS_WEBHOOK === process.env.DISCORD_VIP_LOG_WEBHOOK ? null : DISCORD_RECORDINGS_WEBHOOK,
+  clipDir: process.env.VOICE_CLIP_DIR || '/data/voice-clips'
+});
+function reportVoiceEvidence(steamId, username, transcript, kind) {
+  void voiceEvidence.report({steamId,username,transcript,kind}).catch(() => console.warn('[VOICE EVIDENCE] Report failed'));
+}
 const DISCORD_PRISON_LOG_WEBHOOK = process.env.DISCORD_PRISON_LOG_WEBHOOK;
 const DISCORD_HISTORY_WEBHOOK = process.env.DISCORD_HISTORY_WEBHOOK;
 const VIP_ANNOUNCE_URL = process.env.VIP_ANNOUNCE_URL;
@@ -2031,6 +2039,7 @@ function requestVoicePrison(userId, username, transcript) {
   // Preserve existing Rust escalation and execution; a sent request is NOT a confirmed jail.
   if(!/^7656119\d{10}$/.test(String(userId)))return false;
   const sent=sendRcon('prison ' + userId + ' Voice chat slur detected');
+  reportVoiceEvidence(userId,username,transcript,'Voice Slur Detected');
   try{
     const entry=recordVoiceRequest(prisonHistory,{steamId:String(userId),username:safeStaffText(username,80),transcript:safeStaffText(transcript,300),sent,evidence:snapshotModerationEvidence(userId,'voice-request')});
     if(entry){if(entry.created)trackModerationFollowups(entry.record);savePrisonHistory();}
@@ -2048,6 +2057,7 @@ function recordAutoPrisonRequest(record, offence, command) {
 async function prisonPlayer(userId, username, reason, voiceTranscript) {
   if (prisoned.has(userId)) return;
   prisoned.add(userId);
+  if (voiceTranscript) reportVoiceEvidence(userId,username,voiceTranscript,reason === 'Threats' ? 'Voice Threat Detected' : 'Voice Hate Speech Detected');
   const evidence=snapshotModerationEvidence(userId,'automated');
   if(voiceTranscript){evidence.messages.push({at:new Date().toISOString(),player:safeStaffText(username,60),steamId:String(userId),text:safeStaffText(voiceTranscript,300),channel:'voice transcript (unverified)',phase:'before_or_trigger'});}
   delete messageHistory[userId];
@@ -2155,9 +2165,8 @@ function connect() {
         const clipSteamId = parts[0];
         const clipUsername = parts[1];
         const clipPath = parts.slice(2).join(' ');
-        if (!global.pendingAudio) global.pendingAudio = {};
-        global.pendingAudio[clipSteamId] = { username: clipUsername, path: clipPath, time: Date.now() };
-        console.log('[VOICE CLIP] Saved clip for ' + clipUsername + ': ' + clipPath);
+        void voiceEvidence.registerClip(clipSteamId,clipPath).catch(() => console.warn('[VOICE EVIDENCE] Clip registration failed'));
+        console.log('[VOICE CLIP] Received recording reference for ' + clipSteamId);
         return;
       }
 
@@ -2177,31 +2186,6 @@ function connect() {
         if (prisoned.has(voiceSteamId)) return;
         if (containsBlockedWord(voiceText)) {
           requestVoicePrison(voiceSteamId,voiceUsername,voiceText);
-          if (DISCORD_RECORDINGS_WEBHOOK && global.pendingAudio && global.pendingAudio[voiceSteamId]) {
-            try {
-              const audioData = global.pendingAudio[voiceSteamId];
-              const fs = require('fs');
-              if (audioData.path && fs.existsSync(audioData.path)) {
-                const audioBuffer = fs.readFileSync(audioData.path);
-                const boundary = '----DiscordFormBoundary' + Date.now();
-                const filename = voiceUsername + '_voice.ogg';
-                const payloadJson = JSON.stringify({ content: '🎙️ **' + voiceUsername + '** said: `' + voiceText + '`' });
-                const header = Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n' + payloadJson + '\r\n--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + filename + '"\r\nContent-Type: audio/ogg\r\n\r\n');
-                const footer = Buffer.from('\r\n--' + boundary + '--\r\n');
-                const body = Buffer.concat([header, audioBuffer, footer]);
-                await fetch(DISCORD_RECORDINGS_WEBHOOK, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary },
-                  body: body
-                }).catch(function(e) { console.error('Recordings webhook error:', e.message); });
-                fs.unlinkSync(audioData.path);
-              }
-              delete global.pendingAudio[voiceSteamId];
-            } catch(e) { console.error('Audio upload error:', e.message); }
-          }
-          if (DISCORD_VOICE_WEBHOOK) {
-            await fetch(DISCORD_VOICE_WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: [{ title: '🎙️ Voice Slur Detected', color: 15158332, fields: [{ name: 'Player', value: voiceUsername, inline: true }, { name: 'Steam', value: 'https://steamcommunity.com/profiles/' + voiceSteamId, inline: true }, { name: 'Said', value: voiceText, inline: false }], timestamp: new Date().toISOString() }] }) }).catch(function(e) {});
-          }
           return;
         }
 
@@ -2209,9 +2193,7 @@ function connect() {
         const vThreat = await callAI("Rust game server voice chat moderation. Does this contain a REAL serious threat like telling someone to kill themselves or explicit violent threats toward a real person? Gaming callouts like run you over, shoot you, kill you in game are NOT threats. Answer yes or no only. Message: \"" + voiceText + "\"", 5);
         if (vThreat === 'yes') {
           await prisonPlayer(voiceSteamId,voiceUsername,'Threats',voiceText);
-          if (DISCORD_VOICE_WEBHOOK) {
-            await fetch(DISCORD_VOICE_WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: [{ title: '🎙️ Voice Threat — Auto Moderation', color: 15105570, fields: [{ name: 'Player', value: voiceUsername, inline: true }, { name: 'Steam', value: 'https://steamcommunity.com/profiles/' + voiceSteamId, inline: true }, { name: 'Said', value: voiceText, inline: false }], timestamp: new Date().toISOString() }] }) }).catch(function(e) {});
-          }
+
           return;
         }
 
@@ -2219,9 +2201,7 @@ function connect() {
         // Do not automatically train voice examples from uncertain AI responses.
         if (vSlur === 'yes') {
           requestVoicePrison(voiceSteamId,voiceUsername,voiceText);
-          if (DISCORD_VOICE_WEBHOOK) {
-            await fetch(DISCORD_VOICE_WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: [{ title: '🎙️ Voice Hate Speech — Auto Moderation', color: 15158332, fields: [{ name: 'Player', value: voiceUsername, inline: true }, { name: 'Steam', value: 'https://steamcommunity.com/profiles/' + voiceSteamId, inline: true }, { name: 'Said', value: voiceText, inline: false }], timestamp: new Date().toISOString() }] }) }).catch(function(e) {});
-          }
+
         }
         return;
       }
@@ -2235,13 +2215,7 @@ function connect() {
         const voiceSteamId = line.slice(parenStart + 1, parenEnd);
         const voiceText = dashIdx !== -1 ? line.slice(dashIdx + 9).toLowerCase() : '';
         console.log('[VOICE FLAGGED] ' + voiceUsername + ': ' + voiceText);
-        if (DISCORD_VOICE_WEBHOOK) {
-          await fetch(DISCORD_VOICE_WEBHOOK, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ embeds: [{ title: '🎙️ Voice Hate Speech — Auto Moderation', color: 15158332, fields: [{ name: 'Player', value: voiceUsername, inline: true }, { name: 'Steam', value: 'https://steamcommunity.com/profiles/' + voiceSteamId, inline: true }, { name: 'Said', value: voiceText, inline: false }], timestamp: new Date().toISOString() }] })
-          }).catch(function(e) { console.error('Discord voice error:', e.message); });
-        }
+        reportVoiceEvidence(voiceSteamId,voiceUsername,voiceText,'Voice moderation flag');
         if (containsBlockedWord(voiceText)) { requestVoicePrison(voiceSteamId,voiceUsername,voiceText); return; }
         if (warnedPlayers.has(voiceSteamId)) {
           requestVoicePrison(voiceSteamId,voiceUsername,voiceText);

@@ -40,6 +40,12 @@ You can configure delivery in Railway in **one** of two ways:
 
 Both channels receive alerts for automatic prison events and, once the updated Rust plugin is installed, manual UI prison events. The VIP channel is a redacted notification feed, not a list of VIP players. The updated Prison plugin displays the reason in public Rust chat, but not in VIP Discord. Its releases are also branded **5Heads Arena**. Other independent prison plugins may produce their own notices. Stored prison history retains the reason for moderator review.
 
+## Private voice evidence delivery
+
+Set `DISCORD_RECORDINGS_WEBHOOK` to the private voice-recordings channel webhook. Voice transcripts are sent there even when a recording is unavailable. Optionally set `DISCORD_VOICE_WEBHOOK` for an additional private transcript channel; identical URLs are deduplicated. Do not use the VIP webhook for voice evidence.
+
+For audio attachments, the game-server recorder must transfer actual audio bytes into a directory accessible to Railway (default `/data/voice-clips`, override with `VOICE_CLIP_DIR`) and emit a corresponding `[VOICECLIP]` reference. A path on a remote Rust host alone cannot be read by Railway. The bot checks the allowed directory, file size and format and associates legacy clips by player/time; ambiguous clips are not attached. Unavailable audio never prevents transcript delivery. Discord delivery errors are logged without exposing webhook tokens.
+
 ## Current Arena deployment: compact prison Discord logs
 
 The Railway bot formats confirmed jails and releases as colour-coded 5Heads Arena embeds. Existing owner and VIP webhook destinations are unchanged. Private reasons, offence counts and staff identities are omitted from VIP. Automatic jail notifications wait for the Rust server to emit a confirmed jail event rather than reporting a mere RCON request as a completed jail.
