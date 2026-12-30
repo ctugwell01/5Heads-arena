@@ -9,6 +9,8 @@ const { parseVoiceTranscript, voiceEvidenceCommand } = require('./voice-transcri
 const { isStandaloneTrashTalk, ORDINARY_TRASH_TALK_RULE } = require('./moderation-trash-talk');
 const { isStandaloneGameRequest,classifyThreat,AUTO_THREAT_MINUTES,threatPrisonCommand } = require('./moderation-threats');
 const { containsBlockedLanguage,isOrdinaryProfanity,familyRule } = require('./moderation-language');
+const { createMenuReminder } = require('./menu-reminder');
+const remindMenuCommand = createMenuReminder(sendRcon);
 
 const RCON_HOST = process.env.RCON_HOST;
 const RCON_PORT = process.env.RCON_PORT || '28152';
@@ -2425,6 +2427,8 @@ if (text.startsWith('!block ')) {
         await prisonPlayer(userId, username, 'Spamming'); return;
       }
 
+      // Exact harmless menu commands get a fixed reply after existing moderation guards.
+      if (remindMenuCommand({userId, channel:inner.Channel, message:rawText, enabled:process.env.ARENA_FAQ_REPLIES !== '0'})) return;
       if (isStandaloneTrashTalk(text)||isStandaloneGameRequest(text)) return;
       const threatPending = classifyThreat(text,callAI,recentModerationContext(userId));
 
