@@ -213,3 +213,7 @@ Carbon bridge v1.1.0 adds a private in-game question command:
 The bridge sends an `ai_question` event to Railway. Railway answers against the latest heartbeat and returns the response through the allowlisted `send_player_message` action. The player command is read-only, rate-limited, and cannot execute admin actions.
 
 The Railway bot also supports a Discord `/ai question:<text>` slash command when `DISCORD_BOT_TOKEN` is configured. Discord answers are ephemeral by default. The same read-only policy applies.
+
+## In-game menu command help
+
+Global player chat containing only `!mune`, `!nume`, `!meun`, `!menue`, or `!menu` (if it reaches RCON) gets the fixed reply `[5Heads Arena] Type /ui to open the menu.` Existing CoreLobby aliases are unchanged. No AI call or new server plugin is required. The reminder shares the existing `ARENA_FAQ_REPLIES=0` disable switch, is limited to one reply per player per 30 seconds and one server-wide reply per five seconds, and does not respond to team chat or messages merely containing a command. Test in Rust global chat with `!mune` and then use `/ui`.
