@@ -1,3 +1,4 @@
+const { makeWebsitePrisonRelay } = require('./website-prison-relay');
 const WebSocket = require('ws');
 const fs = require('fs');
 const http = require('http');
@@ -1933,6 +1934,7 @@ async function postPrisonLog(label, webhook, channelId, embed, captureLink=false
   try {
     const response = await fetch(url, {
       method: 'POST',
+      signal: AbortSignal.timeout(6000),
       headers,
       body: JSON.stringify({
         embeds: [embed],
@@ -2631,10 +2633,18 @@ function handleModerationFeed(req,res) {
     warning:'Historical reasons are recorded claims. Original chat evidence is not retained for every event; do not infer guilt from a label.'});
   return true;
 }
+const websitePrisonRelay=makeWebsitePrisonRelay({
+  secret:process.env.PRISON_LOG_RELAY_SECRET,
+  file:DATA_DIR+'/website-prison-log-deliveries.json',
+  deliver:(destination,embed)=>destination==='owner'
+    ? postPrisonLog('OWNER',DISCORD_OWNER_LOG_WEBHOOK,DISCORD_OWNER_CHANNEL_ID,embed)
+    : postPrisonLog('VIP',DISCORD_VIP_LOG_WEBHOOK,DISCORD_VIP_CHANNEL_ID,embed)
+});
 function startHealthServer() {
   const port = Number(process.env.PORT || 3000);
   const server = http.createServer(async function(req, res) {
     try {
+      if (await websitePrisonRelay(req,res)) return;
       if (handleModerationFeed(req,res)) return;
       if (await feedbackAdminRoute(req,res)) return;
     } catch (e) {
